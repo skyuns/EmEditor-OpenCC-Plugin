@@ -1,0 +1,65 @@
+name: Build EmEditor-OpenCC-Plugin (MSVC x64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'src/**'
+      - 'dict_builtin/**'
+      - '.github/workflows/build-msvc.yml'
+
+jobs:
+  build-msvc-x64:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer command prompt
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build OpenCC_T2S.dll (MSVC /O2 /MD /GL /LTCG)
+        working-directory: src
+        shell: cmd
+        run: |
+          rc.exe /nologo /DOPENCC_MODE_T2S /fo OpenCC_T2S.res OpenCC_Plugin.rc
+          cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /GL /W3 /LD ^
+            /DWIN32 /DNDEBUG /D_WINDOWS /D_USRDLL /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /DOPENCC_MODE_T2S ^
+            OpenCC_Plugin.cpp OpenCC_T2S.res ^
+            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_T2S.dll user32.lib kernel32.lib
+
+      - name: Build OpenCC_S2T.dll (MSVC /O2 /MD /GL /LTCG)
+        working-directory: src
+        shell: cmd
+        run: |
+          rc.exe /nologo /DOPENCC_MODE_S2T /fo OpenCC_S2T.res OpenCC_Plugin.rc
+          cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /GL /W3 /LD ^
+            /DWIN32 /DNDEBUG /D_WINDOWS /D_USRDLL /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /DOPENCC_MODE_S2T ^
+            OpenCC_Plugin.cpp OpenCC_S2T.res ^
+            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_S2T.dll user32.lib kernel32.lib
+
+      - name: Verify exports, dependencies, and SHA-256
+        shell: pwsh
+        run: |
+          foreach ($dll in @("OpenCC_T2S.dll", "OpenCC_S2T.dll")) {
+            Write-Host "=== $dll ==="
+            dumpbin /EXPORTS $dll
+            dumpbin /DEPENDENTS $dll
+            $hash = (Get-FileHash -Algorithm SHA256 $dll).Hash.ToLower()
+            Write-Host "SHA256: $hash"
+            "$hash  $dll" | Out-File -Encoding ascii "$dll.sha256"
+          }
+
+      - name: Upload EmEditor-OpenCC-Plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: EmEditor-OpenCC-Plugin-msvc-x64
+          path: |
+            OpenCC_T2S.dll
+            OpenCC_T2S.dll.sha256
+            OpenCC_S2T.dll
+            OpenCC_S2T.dll.sha256
+          if-no-files-found: error
