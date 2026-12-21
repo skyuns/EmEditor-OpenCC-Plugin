@@ -1,0 +1,2042 @@
+// ============================================================================
+// OpenCC_Core.hpp — Minimal High-Speed Multi-Threaded OpenCC Engine (C++17)
+//
+// Aligned with official BYVoid/OpenCC (commit f1b7312):
+//   - Single-pass pre-merged conversion tables (S2TW / TW2S / S2T / T2S)
+//   - Compact O(1) CJK Compatibility Ideographs table (Compat_Table.hpp)
+//     with optional dictionary/CJK_Compatibility_Ideographs.txt override
+//   - Official standard Jieba segmentation (pure cppjieba log(freq/sum),
+//     median_weight default for user.dict.utf8, 4-state HMM Viterbi)
+//   - ZERO custom ContextLogic / PhraseLogic / Vision rules
+//   - Portable Win32 CreateThread (MSVC + MinGW-w64) / Linux std::thread
+// ============================================================================
+#pragma once
+
+#include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#include <thread>
+#endif
+
+#include "Compat_Table.hpp"
+
+namespace opencc_ee {
+
+// ============================================================================
+// 1. Portable Thread Execution (Zero libwinpthread dependency on Windows)
+// ============================================================================
+inline void ParallelFor(int count, int maxThreads, const std::function<void(int)>& fn) {
+    if (count <= 0) return;
+    if (count == 1 || maxThreads <= 1) {
+        for (int i = 0; i < count; ++i) fn(i);
+        return;
+    }
+    int workers = (count < maxThreads) ? count : maxThreads;
+#ifdef _WIN32
+    struct TaskCtx {
+        const std::function<void(int)>* fn;
+        std::atomic<int> nextIdx{0};
+        int count;
+        static DWORD WINAPI Run(LPVOID param) {
+            TaskCtx* c = static_cast<TaskCtx*>(param);
+            while (true) {
+                int idx = c->nextIdx.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= c->count) break;
+                (*c->fn)(idx);
+            }
+            return 0;
+        }
+    };
+    TaskCtx ctx;
+    ctx.fn = &fn;
+    ctx.count = count;
+
+    std::vector<HANDLE> handles;
+    handles.reserve(static_cast<size_t>(workers - 1));
+    for (int w = 1; w < workers; ++w) {
+        HANDLE h = CreateThread(nullptr, 0, &TaskCtx::Run, &ctx, 0, nullptr);
+        if (h) handles.push_back(h);
+    }
+    TaskCtx::Run(&ctx);
+    if (!handles.empty()) {
+        WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), TRUE, INFINITE);
+        for (HANDLE h : handles) CloseHandle(h);
+    }
+#else
+    std::atomic<int> nextIdx{0};
+    auto workerFn = [&]() {
+        while (true) {
+            int idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+            if (idx >= count) break;
+            fn(idx);
+        }
+    };
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<size_t>(workers - 1));
+    for (int w = 1; w < workers; ++w) threads.emplace_back(workerFn);
+    workerFn();
+    for (auto& t : threads) t.join();
+#endif
+}
+
+inline void ParallelWorkers(int workers, const std::function<void(int)>& fn) {
+    if (workers <= 1) {
+        fn(0);
+        return;
+    }
+#ifdef _WIN32
+    struct WorkerArg {
+        const std::function<void(int)>* fn;
+        int id;
+        static DWORD WINAPI Run(LPVOID p) {
+            WorkerArg* a = static_cast<WorkerArg*>(p);
+            (*a->fn)(a->id);
+            return 0;
+        }
+    };
+    std::vector<WorkerArg> args(static_cast<size_t>(workers));
+    std::vector<HANDLE> handles;
+    handles.reserve(static_cast<size_t>(workers - 1));
+    for (int w = 1; w < workers; ++w) {
+        args[w].fn = &fn;
+        args[w].id = w;
+        HANDLE h = CreateThread(nullptr, 0, &WorkerArg::Run, &args[w], 0, nullptr);
+        if (h) handles.push_back(h);
+    }
+    fn(0);
+    if (!handles.empty()) {
+        WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), TRUE, INFINITE);
+        for (HANDLE h : handles) CloseHandle(h);
+    }
+#else
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<size_t>(workers - 1));
+    for (int w = 1; w < workers; ++w) threads.emplace_back([&, w]() { fn(w); });
+    fn(0);
+    for (auto& t : threads) t.join();
+#endif
+}
+
+// ============================================================================
+// 2. UTF-8 <-> UTF-16LE (char16_t) & String Helpers
+// ============================================================================
+inline std::u16string Utf8ToUtf16(const char* data, size_t len) {
+    std::u16string out;
+    if (!data || len == 0) return out;
+    size_t i = 0;
+    // Strip UTF-8 BOM if present
+    if (len >= 3 &&
+        static_cast<unsigned char>(data[0]) == 0xEF &&
+        static_cast<unsigned char>(data[1]) == 0xBB &&
+        static_cast<unsigned char>(data[2]) == 0xBF) {
+        i = 3;
+    }
+    out.reserve(len - i);
+    while (i < len) {
+        unsigned char c = static_cast<unsigned char>(data[i]);
+        uint32_t cp = 0;
+        size_t adv = 1;
+        if (c < 0x80) {
+            cp = c;
+            adv = 1;
+        } else if ((c & 0xE0) == 0xC0 && i + 1 < len) {
+            cp = ((c & 0x1Fu) << 6) | (static_cast<unsigned char>(data[i + 1]) & 0x3Fu);
+            adv = 2;
+        } else if ((c & 0xF0) == 0xE0 && i + 2 < len) {
+            cp = ((c & 0x0Fu) << 12) |
+                 ((static_cast<unsigned char>(data[i + 1]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(data[i + 2]) & 0x3Fu);
+            adv = 3;
+        } else if ((c & 0xF8) == 0xF0 && i + 3 < len) {
+            cp = ((c & 0x07u) << 18) |
+                 ((static_cast<unsigned char>(data[i + 1]) & 0x3Fu) << 12) |
+                 ((static_cast<unsigned char>(data[i + 2]) & 0x3Fu) << 6) |
+                 (static_cast<unsigned char>(data[i + 3]) & 0x3Fu);
+            adv = 4;
+        } else {
+            cp = 0xFFFD;
+            adv = 1;
+        }
+        i += adv;
+        if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char16_t>(cp));
+        } else if (cp <= 0x10FFFF) {
+            uint32_t v = cp - 0x10000;
+            out.push_back(static_cast<char16_t>(0xD800 + (v >> 10)));
+            out.push_back(static_cast<char16_t>(0xDC00 + (v & 0x3FF)));
+        } else {
+            out.push_back(static_cast<char16_t>(0xFFFD));
+        }
+    }
+    return out;
+}
+
+inline std::u16string Utf8ToUtf16(const std::string& s) {
+    return Utf8ToUtf16(s.data(), s.size());
+}
+
+inline std::string Utf16ToUtf8(const char16_t* data, size_t len) {
+    std::string out;
+    out.reserve(len * 2);
+    size_t i = 0;
+    while (i < len) {
+        uint32_t cp = data[i];
+        if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < len) {
+            uint32_t lo = data[i + 1];
+            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                ++i;
+            }
+        }
+        ++i;
+        if (cp < 0x80) {
+            out.push_back(static_cast<char>(cp));
+        } else if (cp < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else if (cp < 0x10000) {
+            out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+        }
+    }
+    return out;
+}
+
+inline bool IsWs(char16_t c) {
+    return c == u' ' || c == u'\t' || c == u'\r' || c == u'\n';
+}
+
+inline std::u16string TrimUtf16(const std::u16string& s) {
+    size_t a = 0, b = s.size();
+    while (a < b && IsWs(s[a])) ++a;
+    while (b > a && IsWs(s[b - 1])) --b;
+    return (a == 0 && b == s.size()) ? s : s.substr(a, b - a);
+}
+
+inline void AppendCodePointU16(std::u16string& out, uint32_t cp) {
+    if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char16_t>(cp));
+    } else if (cp <= 0x10FFFF) {
+        uint32_t v = cp - 0x10000;
+        out.push_back(static_cast<char16_t>(0xD800 + (v >> 10)));
+        out.push_back(static_cast<char16_t>(0xDC00 + (v & 0x3FF)));
+    }
+}
+
+inline void AppendCodePointU16(std::vector<char16_t>& out, uint32_t cp) {
+    if (cp <= 0xFFFF) {
+        out.push_back(static_cast<char16_t>(cp));
+    } else if (cp <= 0x10FFFF) {
+        uint32_t v = cp - 0x10000;
+        out.push_back(static_cast<char16_t>(0xD800 + (v >> 10)));
+        out.push_back(static_cast<char16_t>(0xDC00 + (v & 0x3FF)));
+    }
+}
+
+inline bool ParseAsciiDouble(const char16_t* p, size_t n, double& outVal) {
+    if (n == 0) return false;
+    char buf[64];
+    if (n >= sizeof(buf)) return false;
+    for (size_t i = 0; i < n; ++i) {
+        char16_t c = p[i];
+        if (c > 127) return false;
+        buf[i] = static_cast<char>(c);
+    }
+    buf[n] = '\0';
+    char* end = nullptr;
+    double v = std::strtod(buf, &end);
+    if (end == buf) return false;
+    outVal = v;
+    return true;
+}
+
+inline std::u16string JoinPath(const std::u16string& dir, const std::u16string& name) {
+    if (dir.empty()) return name;
+    char16_t last = dir.back();
+    if (last == u'\\' || last == u'/') return dir + name;
+#ifdef _WIN32
+    return dir + u"\\" + name;
+#else
+    return dir + u"/" + name;
+#endif
+}
+
+inline bool FileExistsAndTime(const std::u16string& path, uint64_t& outMtime) {
+    outMtime = 0;
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA fad;
+    if (!GetFileAttributesExW(reinterpret_cast<LPCWSTR>(path.c_str()), GetFileExInfoStandard, &fad)) {
+        return false;
+    }
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) return false;
+    ULARGE_INTEGER uli;
+    uli.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+    uli.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+    outMtime = uli.QuadPart;
+    return true;
+#else
+    std::string p8 = Utf16ToUtf8(path.data(), path.size());
+    struct stat st;
+    if (stat(p8.c_str(), &st) != 0) return false;
+    if (!S_ISREG(st.st_mode)) return false;
+    outMtime = static_cast<uint64_t>(st.st_mtime) * 1000000000ULL +
+               static_cast<uint64_t>(st.st_mtim.tv_nsec);
+    return true;
+#endif
+}
+
+inline bool ReadUtf8FileToUtf16(const std::u16string& path, std::u16string& out) {
+    out.clear();
+#ifdef _WIN32
+    HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.c_str()), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER sz;
+    if (!GetFileSizeEx(h, &sz) || sz.QuadPart < 0) {
+        CloseHandle(h);
+        return false;
+    }
+    size_t byteLen = static_cast<size_t>(sz.QuadPart);
+    std::string raw(byteLen, '\0');
+    size_t totalRead = 0;
+    while (totalRead < byteLen) {
+        DWORD chunk = static_cast<DWORD>(std::min<size_t>(byteLen - totalRead, 64 * 1024 * 1024));
+        DWORD got = 0;
+        if (!ReadFile(h, &raw[totalRead], chunk, &got, nullptr) || got == 0) break;
+        totalRead += got;
+    }
+    CloseHandle(h);
+    out = Utf8ToUtf16(raw.data(), totalRead);
+    return true;
+#else
+    std::string p8 = Utf16ToUtf8(path.data(), path.size());
+    std::ifstream ifs(p8, std::ios::binary | std::ios::ate);
+    if (!ifs) return false;
+    std::streamsize sz = ifs.tellg();
+    if (sz < 0) return false;
+    ifs.seekg(0, std::ios::beg);
+    std::string raw(static_cast<size_t>(sz), '\0');
+    if (sz > 0) ifs.read(&raw[0], sz);
+    out = Utf8ToUtf16(raw.data(), raw.size());
+    return true;
+#endif
+}
+
+// ============================================================================
+// 3. Arena-Allocated Trie Node (Cache-Friendly, Zero Per-Node Destructor Overhead)
+// ============================================================================
+struct TrieNode;
+
+struct ChildEntry {
+    char16_t key = 0;
+    TrieNode* node = nullptr;
+};
+
+struct TrieNode {
+    const char16_t* valuePtr = nullptr;
+    uint32_t valueLen = 0;
+    uint32_t hashCap = 0;
+    uint64_t fastMask1 = 0;
+    uint64_t fastMask2 = 0;
+    double logFreq = -18.0;
+    bool isJiebaWord = false;
+
+    // Inline compact child storage: 0 -> 1 -> 4 -> open-addressed hash table
+    uint8_t mode = 0; // 0=empty, 1=single, 2=small4, 3=hash
+    uint8_t count = 0;
+    char16_t singleKey = 0;
+    TrieNode* singleNode = nullptr;
+    ChildEntry* ptr = nullptr;
+
+    inline bool HasValue() const { return valuePtr != nullptr; }
+    inline bool HasChildren() const { return mode != 0; }
+
+    inline TrieNode* FindChild(char16_t key) const {
+        if (mode == 3) {
+            uint32_t mask = hashCap - 1;
+            const ChildEntry* tbl = ptr;
+            uint32_t slot = (static_cast<uint32_t>(key) ^ (static_cast<uint32_t>(key) >> 7)) & mask;
+            while (true) {
+                TrieNode* n = tbl[slot].node;
+                if (!n) return nullptr;
+                if (tbl[slot].key == key) return n;
+                slot = (slot + 1) & mask;
+            }
+        }
+        if (mode == 1) return (singleKey == key) ? singleNode : nullptr;
+        if (mode == 2) {
+            const ChildEntry* tbl = ptr;
+            uint8_t cnt = count;
+            if (tbl[0].key == key) return tbl[0].node;
+            if (cnt > 1 && tbl[1].key == key) return tbl[1].node;
+            if (cnt > 2 && tbl[2].key == key) return tbl[2].node;
+            if (cnt > 3 && tbl[3].key == key) return tbl[3].node;
+        }
+        return nullptr;
+    }
+
+    inline void UpdateMask(char16_t ch) {
+        fastMask1 |= (1ULL << (ch & 63));
+        fastMask2 |= (1ULL << ((ch >> 6) & 63));
+    }
+};
+
+class TrieArena {
+public:
+    TrieNode* AllocNode() {
+        nodeBlocks_.emplace_back();
+        TrieNode* n = &nodeBlocks_.back();
+        return n;
+    }
+
+    const char16_t* StoreString(const std::u16string& s) {
+        if (s.empty()) return u"";
+        size_t need = s.size() + 1;
+        if (charPools_.empty() || charPools_.back().used + need > charPools_.back().buf.size()) {
+            size_t cap = std::max<size_t>(need, 65536);
+            charPools_.emplace_back();
+            charPools_.back().buf.resize(cap);
+        }
+        CharPool& cp = charPools_.back();
+        char16_t* dst = cp.buf.data() + cp.used;
+        std::memcpy(dst, s.data(), s.size() * sizeof(char16_t));
+        dst[s.size()] = 0;
+        cp.used += need;
+        return dst;
+    }
+
+    ChildEntry* AllocEntries(size_t n) {
+        entryPools_.emplace_back(n);
+        return entryPools_.back().data();
+    }
+
+    TrieNode* GetOrAddChild(TrieNode* parent, char16_t key) {
+        parent->UpdateMask(key);
+        if (parent->mode == 3) {
+            uint32_t mask = parent->hashCap - 1;
+            ChildEntry* tbl = parent->ptr;
+            uint32_t slot = (static_cast<uint32_t>(key) ^ (static_cast<uint32_t>(key) >> 7)) & mask;
+            while (true) {
+                TrieNode* n = tbl[slot].node;
+                if (!n) {
+                    if ((parent->count + 1u) * 4u >= parent->hashCap * 3u) {
+                        uint32_t newCap = parent->hashCap * 2u;
+                        ChildEntry* newTbl = AllocEntries(newCap);
+                        uint32_t newMask = newCap - 1u;
+                        for (uint32_t i = 0; i < parent->hashCap; ++i) {
+                            if (tbl[i].node) InsertHash(newTbl, newMask, tbl[i].key, tbl[i].node);
+                        }
+                        TrieNode* created = AllocNode();
+                        InsertHash(newTbl, newMask, key, created);
+                        parent->ptr = newTbl;
+                        parent->hashCap = newCap;
+                        parent->count++;
+                        return created;
+                    }
+                    TrieNode* created = AllocNode();
+                    tbl[slot].key = key;
+                    tbl[slot].node = created;
+                    parent->count++;
+                    return created;
+                }
+                if (tbl[slot].key == key) return n;
+                slot = (slot + 1) & mask;
+            }
+        }
+        if (parent->mode == 0) {
+            TrieNode* created = AllocNode();
+            parent->mode = 1;
+            parent->count = 1;
+            parent->singleKey = key;
+            parent->singleNode = created;
+            return created;
+        }
+        if (parent->mode == 1) {
+            if (parent->singleKey == key) return parent->singleNode;
+            ChildEntry* arr = AllocEntries(4);
+            arr[0] = { parent->singleKey, parent->singleNode };
+            TrieNode* created = AllocNode();
+            arr[1] = { key, created };
+            parent->mode = 2;
+            parent->count = 2;
+            parent->singleKey = 0;
+            parent->singleNode = nullptr;
+            parent->ptr = arr;
+            return created;
+        }
+        // mode == 2
+        ChildEntry* arr = parent->ptr;
+        uint8_t cnt = parent->count;
+        for (uint8_t i = 0; i < cnt; ++i) {
+            if (arr[i].key == key) return arr[i].node;
+        }
+        if (cnt < 4) {
+            TrieNode* created = AllocNode();
+            arr[cnt] = { key, created };
+            parent->count = static_cast<uint8_t>(cnt + 1);
+            return created;
+        }
+        uint32_t cap = 8;
+        ChildEntry* tbl = AllocEntries(cap);
+        uint32_t mask = cap - 1;
+        for (uint8_t i = 0; i < 4; ++i) InsertHash(tbl, mask, arr[i].key, arr[i].node);
+        TrieNode* created = AllocNode();
+        InsertHash(tbl, mask, key, created);
+        parent->mode = 3;
+        parent->hashCap = cap;
+        parent->count = 5;
+        parent->ptr = tbl;
+        return created;
+    }
+
+private:
+    struct CharPool {
+        std::vector<char16_t> buf;
+        size_t used = 0;
+    };
+    static void InsertHash(ChildEntry* tbl, uint32_t mask, char16_t key, TrieNode* node) {
+        uint32_t slot = (static_cast<uint32_t>(key) ^ (static_cast<uint32_t>(key) >> 7)) & mask;
+        while (tbl[slot].node) slot = (slot + 1) & mask;
+        tbl[slot].key = key;
+        tbl[slot].node = node;
+    }
+    std::deque<TrieNode> nodeBlocks_;
+    std::deque<CharPool> charPools_;
+    std::deque<std::vector<ChildEntry>> entryPools_;
+};
+
+// ============================================================================
+// 4. HMM Model (Official Standard 4-State B=0, M=1, E=2, S=3)
+// ============================================================================
+struct HmmModel {
+    double startP[4];
+    double transP[16];
+    std::vector<double> emitP[4];
+
+    HmmModel() {
+        for (int s = 0; s < 4; ++s) {
+            startP[s] = -3.14e100;
+            emitP[s].assign(65536, -3.14e100);
+        }
+        for (int i = 0; i < 16; ++i) transP[i] = -3.14e100;
+    }
+};
+
+// ============================================================================
+// 5. Engine Inputs & Config
+// ============================================================================
+struct BuiltinDicts {
+    const char* phrases = "";
+    size_t phrasesLen = 0;
+    const char* chars = "";
+    size_t charsLen = 0;
+    const char* twVariants = "";
+    size_t twVariantsLen = 0;
+    const char* twVariantsPhrases = "";    // S2T -> TWVariantsPhrases.txt
+    size_t twVariantsPhrasesLen = 0;
+    const char* twVariantsRevPhrases = ""; // T2S -> TWVariantsRevPhrases.txt
+    size_t twVariantsRevPhrasesLen = 0;
+};
+
+struct EngineConfig {
+    bool isT2S = true;       // true = TW2S/T2S, false = S2TW/S2T
+    bool isAlt = false;      // Alt: skip TWVariants (pure T2S / S2T)
+    bool isShift = false;    // Shift: pure standard OpenCC (skip custom expansion/exception files)
+    bool wantJieba = false;  // Ctrl: enable Jieba if dictionary/dict.txt.big or jieba.dict.utf8 exists
+    bool charactersExt = true; // handle # @tofu-risk: candidates in TSCharacters.txt
+    int threadCount = 4;
+    std::u16string dictDir;
+    uint64_t dllMtime = 0;
+    BuiltinDicts builtin;
+
+    std::string BuildKey() const {
+        return std::string(isT2S ? "T2S" : "S2T") +
+               (isAlt ? "|A1" : "|A0") +
+               (isShift ? "|S1" : "|S0") +
+               (wantJieba ? "|J1" : "|J0") +
+               (charactersExt ? "|E1" : "|E0") +
+               "|" + Utf16ToUtf8(dictDir.data(), dictDir.size());
+    }
+};
+
+struct ConvertResult {
+    std::vector<char16_t> output; // NUL-terminated UTF-16LE buffer
+    size_t outLen = 0;
+    int64_t replaceCount = 0;
+};
+
+// ============================================================================
+// 6. Compiled Single-Pass OpenCC Engine
+// ============================================================================
+class CompiledEngine {
+public:
+    bool effectiveJieba = false;
+    bool effectiveTwVariants = false;
+    std::vector<std::pair<std::u16string, uint64_t>> watchedFiles;
+
+    static constexpr int32_t FAST_CHANGED_BIT       = 0x00010000;
+    static constexpr int32_t FAST_COMPAT_FLAG       = 0x00020000;
+    static constexpr int32_t FAST_FULL_COMPLEX_BIT  = 0x40000000;
+    static constexpr int32_t FAST_TRIE_ONLY_BIT     = static_cast<int32_t>(0x80000000);
+    static constexpr int32_t FAST_COMPLEX_FLAG      = FAST_TRIE_ONLY_BIT | FAST_FULL_COMPLEX_BIT;
+    static constexpr int32_t FAST_MASK_IDX_SHIFT    = 17;
+    static constexpr int32_t FAST_MASK_IDX_MASK     = 0x1FFF; // up to 8191 mask entries
+
+    bool AreWatchedFilesFresh() const {
+        for (const auto& wf : watchedFiles) {
+            uint64_t curMt = 0;
+            bool exists = FileExistsAndTime(wf.first, curMt);
+            if (wf.second == 0) {
+                if (exists) return false;
+            } else {
+                if (!exists || curMt != wf.second) return false;
+            }
+        }
+        return true;
+    }
+
+    bool Build(const EngineConfig& inCfg, std::string& outError) {
+        cfg_ = inCfg;
+        watchedFiles.clear();
+        effectiveTwVariants = !cfg_.isAlt;
+
+        // 1. Build CJK Compatibility Ideographs table (compact O(1) array + optional external override)
+        compatBmp_.assign(65536, 0u);
+        compatP2_.assign(1024, 0u);
+        hasCompatP2_ = false;
+        for (size_t i = 0; i < opencc_compat::kBmpCompat_LEN; ++i) {
+            uint32_t v = opencc_compat::kBmpCompat[i];
+            if (v) compatBmp_[opencc_compat::kBmpCompat_BASE + i] = v;
+        }
+        for (size_t i = 0; i < opencc_compat::kP2Compat_LEN; ++i) {
+            uint32_t v = opencc_compat::kP2Compat[i];
+            if (v) {
+                compatP2_[i] = v;
+                hasCompatP2_ = true;
+            }
+        }
+        if (!cfg_.dictDir.empty()) {
+            std::u16string compatExtPath = JoinPath(cfg_.dictDir, u"CJK_Compatibility_Ideographs.txt");
+            uint64_t mt = 0;
+            bool exists = FileExistsAndTime(compatExtPath, mt);
+            watchedFiles.emplace_back(compatExtPath, exists ? mt : 0);
+            if (exists) {
+                std::u16string rawCompat;
+                if (ReadUtf8FileToUtf16(compatExtPath, rawCompat)) {
+                    ParseCompatOverride(rawCompat);
+                }
+            }
+        }
+
+        // Helper: load official baseline dict (external overrides ONLY if mtime > dllMtime)
+        auto loadOfficial = [&](const std::u16string& fileName, const char* builtinPtr, size_t builtinLen) -> std::u16string {
+            if (!cfg_.dictDir.empty() && !fileName.empty()) {
+                std::u16string p = JoinPath(cfg_.dictDir, fileName);
+                uint64_t mt = 0;
+                bool exists = FileExistsAndTime(p, mt);
+                watchedFiles.emplace_back(p, exists ? mt : 0);
+                if (exists && (cfg_.dllMtime == 0 || mt > cfg_.dllMtime)) {
+                    std::u16string ext;
+                    if (ReadUtf8FileToUtf16(p, ext)) return ext;
+                }
+            }
+            return (builtinPtr && builtinLen > 0) ? Utf8ToUtf16(builtinPtr, builtinLen) : u"";
+        };
+
+        // Helper: load custom-only file (loads whenever it exists and !isShift, regardless of mtime!)
+        auto loadCustom = [&](const std::u16string& fileName) -> std::u16string {
+            if (cfg_.dictDir.empty() || fileName.empty()) return u"";
+            std::u16string p = JoinPath(cfg_.dictDir, fileName);
+            uint64_t mt = 0;
+            bool exists = FileExistsAndTime(p, mt);
+            watchedFiles.emplace_back(p, exists ? mt : 0);
+            if (exists && !cfg_.isShift) {
+                std::u16string ext;
+                if (ReadUtf8FileToUtf16(p, ext)) return ext;
+            }
+            return u"";
+        };
+
+        const std::u16string rawPhrases = loadOfficial(
+            cfg_.isT2S ? u"TSPhrases.txt" : u"STPhrases.txt",
+            cfg_.builtin.phrases, cfg_.builtin.phrasesLen);
+        const std::u16string rawChars = loadOfficial(
+            cfg_.isT2S ? u"TSCharacters.txt" : u"STCharacters.txt",
+            cfg_.builtin.chars, cfg_.builtin.charsLen);
+        const std::u16string rawTwVar = !cfg_.isAlt
+            ? loadOfficial(u"TWVariants.txt", cfg_.builtin.twVariants, cfg_.builtin.twVariantsLen)
+            : u"";
+        const std::u16string rawTwVarPhrases = (!cfg_.isAlt && !cfg_.isT2S)
+            ? loadOfficial(u"TWVariantsPhrases.txt", cfg_.builtin.twVariantsPhrases, cfg_.builtin.twVariantsPhrasesLen)
+            : u"";
+        const std::u16string rawTwVarRevPhrases = (!cfg_.isAlt && cfg_.isT2S)
+            ? loadOfficial(u"TWVariantsRevPhrases.txt", cfg_.builtin.twVariantsRevPhrases, cfg_.builtin.twVariantsRevPhrasesLen)
+            : u"";
+
+        const std::u16string rawPhraseExp = loadCustom(
+            cfg_.isT2S ? u"T2SrawPhraseExpandedData.txt" : u"S2TrawPhraseExpandedData.txt");
+        const std::u16string rawException = loadCustom(
+            cfg_.isT2S ? u"T2SrawExceptionData.txt" : u"S2TrawExceptionData.txt");
+
+        if (rawPhrases.empty() && rawChars.empty()) {
+            outError = "OpenCC built-in dictionary data is empty.";
+            return false;
+        }
+
+        // 2. Parse custom exception overrides (first priority)
+        std::unordered_map<std::u16string, std::u16string> exceptionMap;
+        if (!rawException.empty()) {
+            ParseSimpleDict(rawException, false, exceptionMap);
+        }
+
+        // 3. Build single-pass merged finalDict
+        std::unordered_map<std::u16string, std::u16string> finalDict;
+        finalDict.reserve(65536);
+
+        if (!cfg_.isT2S) {
+            // ================= S2TW / S2T (Single-Pass Pre-Merge) =================
+            // Stage A: parse S -> T base mappings (phrases > expanded > chars)
+            std::unordered_map<std::u16string, std::u16string> baseST;
+            baseST.reserve(65536);
+            ParseBaseDict(rawPhrases, false, baseST);
+            if (!rawPhraseExp.empty()) ParseBaseDict(rawPhraseExp, false, baseST);
+            ParseBaseDict(rawChars, false, baseST);
+
+            if (!cfg_.isAlt) {
+                // Stage B: parse T -> TW variants (TWVariantsPhrases + TWVariants)
+                std::unordered_map<char16_t, char16_t> twCharMap;
+                ParseCharMap1to1(rawTwVar, false, twCharMap);
+                std::unordered_map<std::u16string, std::u16string> twPhraseMap;
+                ParseBaseDict(rawTwVarPhrases, false, twPhraseMap);
+
+                // Build quick lookup for applying T -> TW onto every S -> T target string
+                std::unordered_map<char16_t, std::vector<std::pair<std::u16string, std::u16string>>> twPhraseByFirst;
+                for (const auto& kv : twPhraseMap) {
+                    if (!kv.first.empty()) twPhraseByFirst[kv.first[0]].emplace_back(kv.first, kv.second);
+                }
+                for (auto& kv : twPhraseByFirst) {
+                    std::sort(kv.second.begin(), kv.second.end(),
+                              [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+                }
+
+                auto applyT2TW = [&](const std::u16string& tStr) -> std::u16string {
+                    std::u16string out;
+                    out.reserve(tStr.size());
+                    size_t i = 0;
+                    while (i < tStr.size()) {
+                        char16_t ch = tStr[i];
+                        bool matched = false;
+                        auto pit = twPhraseByFirst.find(ch);
+                        if (pit != twPhraseByFirst.end()) {
+                            for (const auto& rule : pit->second) {
+                                size_t rl = rule.first.size();
+                                if (i + rl <= tStr.size() &&
+                                    std::memcmp(tStr.data() + i, rule.first.data(), rl * sizeof(char16_t)) == 0) {
+                                    out += rule.second;
+                                    i += rl;
+                                    matched = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!matched) {
+                            auto cit = twCharMap.find(ch);
+                            out.push_back((cit != twCharMap.end()) ? cit->second : ch);
+                            ++i;
+                        }
+                    }
+                    return out;
+                };
+
+                // Compose S -> T -> TW into finalDict directly (applying custom exceptions last!)
+                for (const auto& kv : baseST) {
+                    auto ex = exceptionMap.find(kv.first);
+                    if (ex != exceptionMap.end()) {
+                        if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                    } else {
+                        std::u16string twTarget = applyT2TW(kv.second);
+                        if (twTarget != kv.first) finalDict.emplace(kv.first, std::move(twTarget));
+                    }
+                }
+                // Also include standalone T -> TW entries not already in baseST
+                for (const auto& kv : twPhraseMap) {
+                    if (finalDict.find(kv.first) == finalDict.end()) {
+                        auto ex = exceptionMap.find(kv.first);
+                        if (ex != exceptionMap.end()) {
+                            if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                        } else if (kv.second != kv.first) {
+                            finalDict.emplace(kv.first, kv.second);
+                        }
+                    }
+                }
+                for (const auto& kv : twCharMap) {
+                    std::u16string k(1, kv.first);
+                    if (finalDict.find(k) == finalDict.end()) {
+                        auto ex = exceptionMap.find(k);
+                        if (ex != exceptionMap.end()) {
+                            if (ex->second != k) finalDict.emplace(std::move(k), ex->second);
+                        } else if (kv.second != kv.first) {
+                            finalDict.emplace(std::move(k), std::u16string(1, kv.second));
+                        }
+                    }
+                }
+            } else {
+                // Pure S2T (Alt pressed)
+                for (const auto& kv : baseST) {
+                    auto ex = exceptionMap.find(kv.first);
+                    if (ex != exceptionMap.end()) {
+                        if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                    } else if (kv.second != kv.first) {
+                        finalDict.emplace(kv.first, kv.second);
+                    }
+                }
+            }
+            // Any exception entries whose keys weren't in base dicts
+            for (const auto& kv : exceptionMap) {
+                if (finalDict.find(kv.first) == finalDict.end() && kv.second != kv.first) {
+                    finalDict.emplace(kv.first, kv.second);
+                }
+            }
+        } else {
+            // ================= TW2S / T2S (Single-Pass Pre-Merge) =================
+            std::unordered_map<std::u16string, std::u16string> baseTS;
+            baseTS.reserve(16384);
+            ParseBaseDict(rawPhrases, false, baseTS);
+            if (!rawPhraseExp.empty()) ParseBaseDict(rawPhraseExp, false, baseTS);
+            ParseBaseDict(rawChars, cfg_.charactersExt, baseTS);
+
+            // Helper: apply T -> S (using baseTS + exceptionMap) onto a Traditional phrase
+            std::unordered_map<char16_t, std::vector<std::pair<std::u16string, std::u16string>>> tsPhraseByFirst;
+            std::unordered_map<char16_t, std::u16string> tsCharMap;
+            for (const auto& kv : baseTS) {
+                if (kv.first.size() == 1) {
+                    tsCharMap[kv.first[0]] = kv.second;
+                } else if (!kv.first.empty()) {
+                    tsPhraseByFirst[kv.first[0]].emplace_back(kv.first, kv.second);
+                }
+            }
+            for (auto& kv : tsPhraseByFirst) {
+                std::sort(kv.second.begin(), kv.second.end(),
+                          [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+            }
+
+            auto applyT2S = [&](const std::u16string& tStr) -> std::u16string {
+                std::u16string out;
+                out.reserve(tStr.size());
+                size_t i = 0;
+                while (i < tStr.size()) {
+                    char16_t ch = tStr[i];
+                    bool matched = false;
+                    auto pit = tsPhraseByFirst.find(ch);
+                    if (pit != tsPhraseByFirst.end()) {
+                        for (const auto& rule : pit->second) {
+                            size_t rl = rule.first.size();
+                            if (i + rl <= tStr.size() &&
+                                std::memcmp(tStr.data() + i, rule.first.data(), rl * sizeof(char16_t)) == 0) {
+                                out += rule.second;
+                                i += rl;
+                                matched = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!matched) {
+                        auto cit = tsCharMap.find(ch);
+                        out += (cit != tsCharMap.end()) ? cit->second : std::u16string(1, ch);
+                        ++i;
+                    }
+                }
+                return out;
+            };
+
+            // Add base T -> S (applying exceptions)
+            for (const auto& kv : baseTS) {
+                auto ex = exceptionMap.find(kv.first);
+                if (ex != exceptionMap.end()) {
+                    if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                } else if (kv.second != kv.first) {
+                    finalDict.emplace(kv.first, kv.second);
+                }
+            }
+
+            if (!cfg_.isAlt) {
+                // Reverse TWVariants (TW -> T) and compose TW -> T -> S
+                std::unordered_map<char16_t, char16_t> twRevChar;
+                ParseCharMap1to1(rawTwVar, true, twRevChar);
+                std::unordered_map<std::u16string, std::u16string> twRevPhrases;
+                ParseBaseDict(rawTwVarRevPhrases, false, twRevPhrases);
+
+                // 1) TWVariantsRevPhrases: twp -> tp -> applyT2S(tp)
+                for (const auto& kv : twRevPhrases) {
+                    if (finalDict.find(kv.first) != finalDict.end()) continue;
+                    auto ex = exceptionMap.find(kv.first);
+                    if (ex != exceptionMap.end()) {
+                        if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                    } else {
+                        std::u16string sTarget = applyT2S(kv.second);
+                        if (sTarget != kv.first) finalDict.emplace(kv.first, std::move(sTarget));
+                    }
+                }
+                // 2) TWVariantsRev chars: tw -> t -> S
+                for (const auto& kv : twRevChar) {
+                    std::u16string twKey(1, kv.first);
+                    if (finalDict.find(twKey) != finalDict.end()) continue;
+                    auto ex = exceptionMap.find(twKey);
+                    if (ex != exceptionMap.end()) {
+                        if (ex->second != twKey) finalDict.emplace(std::move(twKey), ex->second);
+                    } else {
+                        std::u16string tVal(1, kv.second);
+                        std::u16string sTarget = applyT2S(tVal);
+                        if (sTarget != twKey) finalDict.emplace(std::move(twKey), std::move(sTarget));
+                    }
+                }
+                // 3) Phrase keys in baseTS containing any T char with a TW variant -> also add TW-spelled key!
+                std::unordered_map<char16_t, char16_t> twFwdChar;
+                ParseCharMap1to1(rawTwVar, false, twFwdChar);
+                for (const auto& kv : baseTS) {
+                    if (kv.first.size() < 2) continue;
+                    bool hasTwVariant = false;
+                    std::u16string twKey = kv.first;
+                    for (size_t i = 0; i < twKey.size(); ++i) {
+                        auto it = twFwdChar.find(twKey[i]);
+                        if (it != twFwdChar.end() && it->second != twKey[i]) {
+                            twKey[i] = it->second;
+                            hasTwVariant = true;
+                        }
+                    }
+                    if (hasTwVariant && finalDict.find(twKey) == finalDict.end()) {
+                        auto ex = exceptionMap.find(twKey);
+                        if (ex != exceptionMap.end()) {
+                            if (ex->second != twKey) finalDict.emplace(std::move(twKey), ex->second);
+                        } else if (kv.second != twKey) {
+                            finalDict.emplace(std::move(twKey), kv.second);
+                        }
+                    }
+                }
+            }
+            for (const auto& kv : exceptionMap) {
+                if (finalDict.find(kv.first) == finalDict.end() && kv.second != kv.first) {
+                    finalDict.emplace(kv.first, kv.second);
+                }
+            }
+        }
+
+        // 4. Check external Jieba dictionary availability (NEVER bundled in DLL!)
+        std::u16string rawJieba, rawUserDict, rawHmm;
+        effectiveJieba = false;
+        if (cfg_.wantJieba && !cfg_.dictDir.empty()) {
+            std::u16string pBig = JoinPath(cfg_.dictDir, u"dict.txt.big");
+            std::u16string pSmall = JoinPath(cfg_.dictDir, u"jieba.dict.utf8");
+            uint64_t mtBig = 0, mtSmall = 0;
+            bool hasBig = FileExistsAndTime(pBig, mtBig);
+            bool hasSmall = FileExistsAndTime(pSmall, mtSmall);
+            watchedFiles.emplace_back(pBig, hasBig ? mtBig : 0);
+            watchedFiles.emplace_back(pSmall, hasSmall ? mtSmall : 0);
+
+            std::u16string chosenPath = hasBig ? pBig : (hasSmall ? pSmall : u"");
+            if (!chosenPath.empty() && ReadUtf8FileToUtf16(chosenPath, rawJieba) && !rawJieba.empty()) {
+                effectiveJieba = true;
+                std::u16string pUser = JoinPath(cfg_.dictDir, u"user.dict.utf8");
+                std::u16string pHmm = JoinPath(cfg_.dictDir, u"hmm_model.utf8");
+                uint64_t mtU = 0, mtH = 0;
+                bool hasU = FileExistsAndTime(pUser, mtU);
+                bool hasH = FileExistsAndTime(pHmm, mtH);
+                watchedFiles.emplace_back(pUser, hasU ? mtU : 0);
+                watchedFiles.emplace_back(pHmm, hasH ? mtH : 0);
+                if (hasU) ReadUtf8FileToUtf16(pUser, rawUserDict);
+                if (hasH) ReadUtf8FileToUtf16(pHmm, rawHmm);
+            }
+        }
+
+        // 5. Build main OpenCC Trie
+        mainArena_.reset(new TrieArena());
+        rootNodes_.assign(65536, nullptr);
+        for (const auto& kv : finalDict) {
+            AddOpenccWord(kv.first, kv.second);
+        }
+
+        // 6. Build L2 flat table + L1 compact lookahead masks BEFORE injecting Jieba words!
+        BuildFlatTables();
+
+        // 7. Load official standard cppjieba dictionary + UserDict + HMM (if active)
+        if (effectiveJieba) {
+            LoadOfficialJieba(rawJieba, rawUserDict, rawHmm);
+        }
+
+        return true;
+    }
+
+    // ------------------------------------------------------------------------
+    // Convert UTF-16LE buffer in parallel (Single-Pass, Zero Clipboard, Zero GC)
+    // ------------------------------------------------------------------------
+    ConvertResult ConvertBuffer(const char16_t* inputBuf, size_t totalLen, int threadCount) const {
+        ConvertResult res;
+        if (!inputBuf || totalLen == 0) {
+            res.output.push_back(0);
+            return res;
+        }
+        if (threadCount < 1) threadCount = 1;
+
+        const size_t targetChunkSize = !effectiveJieba ? 262144 : 65536;
+        std::vector<size_t> cuts;
+        cuts.reserve((totalLen / targetChunkSize) + 4);
+        cuts.push_back(0);
+        size_t expectedPos = 0;
+
+        while (expectedPos + targetChunkSize < totalLen) {
+            size_t searchStart = expectedPos + targetChunkSize;
+            size_t searchEnd = std::min(totalLen, searchStart + targetChunkSize * 3);
+            size_t safeCut = std::u16string::npos;
+            for (size_t p = searchStart; p < searchEnd; ++p) {
+                if (inputBuf[p] == u'\n') { safeCut = p; break; }
+            }
+            if (safeCut != std::u16string::npos) {
+                cuts.push_back(safeCut + 1);
+                expectedPos = safeCut + 1;
+            } else {
+                // Avoid splitting surrogate pairs!
+                size_t cutPos = expectedPos + targetChunkSize;
+                if (cutPos < totalLen && inputBuf[cutPos] >= 0xDC00 && inputBuf[cutPos] <= 0xDFFF &&
+                    inputBuf[cutPos - 1] >= 0xD800 && inputBuf[cutPos - 1] <= 0xDBFF) {
+                    ++cutPos;
+                }
+                cuts.push_back(cutPos);
+                expectedPos = cutPos;
+            }
+        }
+        cuts.push_back(totalLen);
+
+        int totalChunks = static_cast<int>(cuts.size()) - 1;
+        int workers = std::min(threadCount, totalChunks);
+
+        res.output.resize(totalLen + 1);
+        char16_t* dstBase = res.output.data();
+
+        std::vector<int64_t> chunkCounts(static_cast<size_t>(totalChunks), 0);
+        std::vector<uint8_t> hasOverflow(static_cast<size_t>(totalChunks), 0);
+        std::vector<std::vector<char16_t>> overflowChunks(static_cast<size_t>(totalChunks));
+        std::atomic<int> anyOverflow{0};
+
+        ParallelFor(workers, workers, [&](int workerId) {
+            ThreadWorkspace ws;
+            for (int t = workerId; t < totalChunks; t += workers) {
+                size_t sOff = cuts[t];
+                size_t cLen = cuts[t + 1] - sOff;
+                if (cLen == 0) continue;
+
+                int64_t localCount = 0;
+                bool useOverflow = false;
+                if (!effectiveJieba) {
+                    ConvertChunkFMM(inputBuf, sOff, cLen, dstBase + sOff, ws, localCount, useOverflow);
+                } else {
+                    ConvertChunkJieba(inputBuf, sOff, cLen, dstBase + sOff, ws, localCount, useOverflow);
+                }
+                chunkCounts[t] = localCount;
+                if (useOverflow) {
+                    hasOverflow[t] = 1;
+                    overflowChunks[t].swap(ws.sb);
+                    anyOverflow.store(1, std::memory_order_relaxed);
+                }
+            }
+        });
+
+        int64_t totalCount = 0;
+        for (int t = 0; t < totalChunks; ++t) totalCount += chunkCounts[t];
+        res.replaceCount = totalCount;
+
+        if (anyOverflow.load(std::memory_order_relaxed) == 0) {
+            res.outLen = totalLen;
+            res.output[totalLen] = 0;
+            return res;
+        }
+
+        // Rare case: at least one micro-chunk changed UTF-16 length (BMP <-> surrogate pair)
+        std::vector<size_t> outOffsets(static_cast<size_t>(totalChunks) + 1, 0);
+        for (int t = 0; t < totalChunks; ++t) {
+            size_t clen = hasOverflow[t] ? overflowChunks[t].size() : (cuts[t + 1] - cuts[t]);
+            outOffsets[t + 1] = outOffsets[t] + clen;
+        }
+        size_t finalLen = outOffsets[totalChunks];
+        std::vector<char16_t> assembled(finalLen + 1);
+        char16_t* asmBase = assembled.data();
+
+        ParallelFor(totalChunks, workers, [&](int t) {
+            size_t dstOff = outOffsets[t];
+            if (hasOverflow[t]) {
+                if (!overflowChunks[t].empty()) {
+                    std::memcpy(asmBase + dstOff, overflowChunks[t].data(),
+                                overflowChunks[t].size() * sizeof(char16_t));
+                }
+            } else {
+                size_t srcOff = cuts[t];
+                size_t clen = cuts[t + 1] - srcOff;
+                if (clen > 0) {
+                    std::memcpy(asmBase + dstOff, dstBase + srcOff, clen * sizeof(char16_t));
+                }
+            }
+        });
+        assembled[finalLen] = 0;
+        res.output.swap(assembled);
+        res.outLen = finalLen;
+        return res;
+    }
+
+private:
+    EngineConfig cfg_;
+    std::unique_ptr<TrieArena> mainArena_;
+    std::vector<TrieNode*> rootNodes_;
+
+    std::vector<uint32_t> compatBmp_;
+    std::vector<uint32_t> compatP2_;
+    bool hasCompatP2_ = false;
+
+    std::vector<int32_t> fastTable_;
+    std::vector<uint64_t> compactMask1_;
+    std::vector<uint64_t> compactMask2_;
+    std::unique_ptr<HmmModel> hmm_;
+    double jiebaMinWeight_ = -18.0;
+
+    static constexpr char16_t FAST_SKIP_LIMIT = 0x2000;
+
+    struct ThreadWorkspace {
+        std::vector<char16_t> sb;
+        std::vector<char16_t> fbSb;
+        std::vector<char16_t> compatBuf;
+        std::vector<double> routeScore;
+        std::vector<int> routeNext;
+        std::vector<TrieNode*> routeNode;
+        std::vector<int> bpBuf;
+        std::vector<int> spBuf;
+
+        void EnsureJieba(size_t n) {
+            if (routeScore.size() < n + 1) {
+                size_t sz = n + 4096;
+                routeScore.resize(sz);
+                routeNext.resize(sz);
+                routeNode.resize(sz);
+            }
+        }
+        void EnsureViterbi(size_t obsLen) {
+            if (bpBuf.size() < obsLen * 4) {
+                size_t sz = obsLen + 512;
+                bpBuf.resize(sz * 4);
+                spBuf.resize(sz);
+            }
+        }
+    };
+
+    // ------------------- Dictionary Parsing -------------------
+    void ParseCompatOverride(const std::u16string& data) {
+        size_t pos = 0, len = data.size();
+        while (pos < len) {
+            size_t nl = data.find(u'\n', pos);
+            if (nl == std::u16string::npos) nl = len;
+            size_t ce = nl;
+            if (ce > pos && data[ce - 1] == u'\r') --ce;
+            if (ce > pos && data[pos] != u'#') {
+                size_t tab = data.find(u'\t', pos);
+                if (tab != std::u16string::npos && tab < ce) {
+                    auto readCp = [&](size_t s, size_t e, uint32_t& cp) -> bool {
+                        if (s >= e) return false;
+                        cp = data[s];
+                        if (cp >= 0xD800 && cp <= 0xDBFF && s + 1 < e) {
+                            uint32_t lo = data[s + 1];
+                            if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                                cp = 0x10000 + (((cp - 0xD800) << 10) | (lo - 0xDC00));
+                            }
+                        }
+                        return true;
+                    };
+                    uint32_t src = 0, dst = 0;
+                    size_t vs = tab + 1;
+                    size_t ve = data.find(u' ', vs);
+                    if (ve == std::u16string::npos || ve > ce) ve = ce;
+                    if (readCp(pos, tab, src) && readCp(vs, ve, dst)) {
+                        if (src < 65536) {
+                            compatBmp_[src] = dst;
+                        } else if (src >= 0x2F800 && src < 0x2F800 + compatP2_.size()) {
+                            compatP2_[src - 0x2F800] = dst;
+                            hasCompatP2_ = true;
+                        }
+                    }
+                }
+            }
+            pos = (nl < len) ? (nl + 1) : len;
+        }
+    }
+
+    static void ParseSimpleDict(const std::u16string& data, bool /*tofu*/,
+                                std::unordered_map<std::u16string, std::u16string>& out) {
+        ParseBaseDict(data, false, out);
+    }
+
+    static void ParseBaseDict(const std::u16string& data, bool handleTofuRisk,
+                              std::unordered_map<std::u16string, std::u16string>& out) {
+        bool lastWasTofu = false;
+        size_t pos = 0, len = data.size();
+        while (pos < len) {
+            size_t nl = data.find(u'\n', pos);
+            if (nl == std::u16string::npos) nl = len;
+            size_t ce = nl;
+            if (ce > pos && data[ce - 1] == u'\r') --ce;
+
+            size_t a = pos;
+            while (a < ce && (data[a] == u' ' || data[a] == u'\t')) ++a;
+            if (a < ce && data[a] == u'#') {
+                lastWasTofu = (ce - a >= 13 &&
+                               std::memcmp(data.data() + a, u"# @tofu-risk:", 13 * sizeof(char16_t)) == 0);
+                pos = (nl < len) ? (nl + 1) : len;
+                continue;
+            }
+            size_t tab = data.find(u'\t', pos);
+            if (tab != std::u16string::npos && tab < ce) {
+                std::u16string key = TrimUtf16(data.substr(pos, tab - pos));
+                if (!key.empty()) {
+                    size_t vs = tab + 1;
+                    std::u16string chosen;
+                    size_t p = vs;
+                    while (p < ce) {
+                        while (p < ce && data[p] == u' ') ++p;
+                        if (p >= ce) break;
+                        size_t ws = p;
+                        while (p < ce && data[p] != u' ') ++p;
+                        std::u16string tok = TrimUtf16(data.substr(ws, p - ws));
+                        if (tok.empty()) continue;
+                        if (handleTofuRisk && lastWasTofu && tok == key) {
+                            continue; // skip self-mapping tofu candidate, pick next
+                        }
+                        chosen = std::move(tok);
+                        break;
+                    }
+                    if (!chosen.empty() && out.find(key) == out.end()) {
+                        out.emplace(std::move(key), std::move(chosen));
+                    }
+                }
+            }
+            lastWasTofu = false;
+            pos = (nl < len) ? (nl + 1) : len;
+        }
+    }
+
+    static void ParseCharMap1to1(const std::u16string& data, bool reverse,
+                                 std::unordered_map<char16_t, char16_t>& out) {
+        size_t pos = 0, len = data.size();
+        while (pos < len) {
+            size_t nl = data.find(u'\n', pos);
+            if (nl == std::u16string::npos) nl = len;
+            size_t ce = nl;
+            if (ce > pos && data[ce - 1] == u'\r') --ce;
+            if (ce > pos && data[pos] != u'#') {
+                size_t tab = data.find(u'\t', pos);
+                if (tab != std::u16string::npos && tab < ce) {
+                    std::u16string key = TrimUtf16(data.substr(pos, tab - pos));
+                    size_t vs = tab + 1;
+                    size_t ve = data.find(u' ', vs);
+                    if (ve == std::u16string::npos || ve > ce) ve = ce;
+                    std::u16string val = TrimUtf16(data.substr(vs, ve - vs));
+                    if (key.size() == 1 && val.size() == 1) {
+                        char16_t k = reverse ? val[0] : key[0];
+                        char16_t v = reverse ? key[0] : val[0];
+                        if (out.find(k) == out.end()) out.emplace(k, v);
+                    }
+                }
+            }
+            pos = (nl < len) ? (nl + 1) : len;
+        }
+    }
+
+    void AddOpenccWord(const std::u16string& key, const std::u16string& val) {
+        if (key.empty()) return;
+        char16_t fc = key[0];
+        TrieNode* node = rootNodes_[fc];
+        if (!node) {
+            node = mainArena_->AllocNode();
+            rootNodes_[fc] = node;
+        }
+        for (size_t i = 1; i < key.size(); ++i) {
+            node = mainArena_->GetOrAddChild(node, key[i]);
+        }
+        node->valuePtr = mainArena_->StoreString(val);
+        node->valueLen = static_cast<uint32_t>(val.size());
+    }
+
+    void BuildFlatTables() {
+        fastTable_.assign(65536, 0);
+        compactMask1_.clear();
+        compactMask2_.clear();
+        compactMask1_.reserve(2048);
+        compactMask2_.reserve(2048);
+        compactMask1_.push_back(0ULL);
+        compactMask2_.push_back(0ULL);
+
+        for (int c = 0; c < 65536; ++c) {
+            bool isCompat = (compatBmp_[c] != 0u) || (hasCompatP2_ && c >= 0xD87E && c <= 0xD87E);
+            if (isCompat) {
+                fastTable_[c] = FAST_COMPAT_FLAG;
+                continue;
+            }
+            if (c < FAST_SKIP_LIMIT) {
+                fastTable_[c] = c;
+                continue;
+            }
+            TrieNode* rn = rootNodes_[c];
+            if (!rn) {
+                fastTable_[c] = c;
+            } else if (rn->HasChildren()) {
+                if ((!rn->HasValue() || rn->valueLen == 1) &&
+                    static_cast<int>(compactMask1_.size()) <= FAST_MASK_IDX_MASK) {
+                    int32_t mIdx = static_cast<int32_t>(compactMask1_.size());
+                    compactMask1_.push_back(rn->fastMask1);
+                    compactMask2_.push_back(rn->fastMask2);
+                    int32_t fb;
+                    if (!rn->HasValue()) {
+                        fb = c;
+                    } else {
+                        char16_t tgt = rn->valuePtr[0];
+                        fb = (tgt == static_cast<char16_t>(c)) ? c : (FAST_CHANGED_BIT | static_cast<int32_t>(tgt));
+                    }
+                    fastTable_[c] = FAST_TRIE_ONLY_BIT | (mIdx << FAST_MASK_IDX_SHIFT) | fb;
+                } else {
+                    fastTable_[c] = FAST_COMPLEX_FLAG;
+                }
+            } else if (!rn->HasValue()) {
+                fastTable_[c] = c;
+            } else if (rn->valueLen != 1) {
+                fastTable_[c] = FAST_COMPLEX_FLAG;
+            } else {
+                char16_t tgt = rn->valuePtr[0];
+                fastTable_[c] = (tgt == static_cast<char16_t>(c)) ? c : (FAST_CHANGED_BIT | static_cast<int32_t>(tgt));
+            }
+        }
+    }
+
+    // ------------------- Official Standard cppjieba Loader -------------------
+    void LoadOfficialJieba(const std::u16string& rawJieba,
+                           const std::u16string& rawUserDict,
+                           const std::u16string& rawHmm) {
+        struct RawWord {
+            std::u16string word;
+            double freq;
+        };
+        std::vector<RawWord> baseWords;
+        baseWords.reserve(350000);
+        double freqSum = 0.0;
+
+        size_t pos = 0, len = rawJieba.size();
+        while (pos < len) {
+            size_t nl = rawJieba.find(u'\n', pos);
+            if (nl == std::u16string::npos) nl = len;
+            size_t ce = nl;
+            if (ce > pos && rawJieba[ce - 1] == u'\r') --ce;
+            if (ce > pos && rawJieba[pos] != u'#') {
+                size_t sp1 = rawJieba.find(u' ', pos);
+                if (sp1 != std::u16string::npos && sp1 < ce) {
+                    size_t fs = sp1 + 1;
+                    while (fs < ce && rawJieba[fs] == u' ') ++fs;
+                    size_t sp2 = rawJieba.find(u' ', fs);
+                    if (sp2 == std::u16string::npos || sp2 > ce) sp2 = ce;
+                    double freq = 0.0;
+                    if (ParseAsciiDouble(rawJieba.data() + fs, sp2 - fs, freq) && freq > 0.0) {
+                        baseWords.push_back({ rawJieba.substr(pos, sp1 - pos), freq });
+                        freqSum += freq;
+                    }
+                }
+            }
+            pos = (nl < len) ? (nl + 1) : len;
+        }
+
+        if (baseWords.empty() || freqSum <= 0.0) {
+            effectiveJieba = false;
+            return;
+        }
+
+        // Exact official cppjieba weights: log(freq / base_freq_sum)
+        std::vector<double> weights;
+        weights.reserve(baseWords.size());
+        for (const auto& bw : baseWords) {
+            double w = std::log(bw.freq / freqSum);
+            weights.push_back(w);
+            AddJiebaWord(bw.word, w);
+        }
+        std::sort(weights.begin(), weights.end());
+        jiebaMinWeight_ = weights.front();
+        double medianWeight = weights[weights.size() / 2];
+
+        // Load optional user.dict.utf8 (unspecified freq -> median_weight, matching official JiebaSegmentation.cpp!)
+        if (!rawUserDict.empty()) {
+            size_t up = 0, ul = rawUserDict.size();
+            while (up < ul) {
+                size_t nl = rawUserDict.find(u'\n', up);
+                if (nl == std::u16string::npos) nl = ul;
+                size_t ce = nl;
+                if (ce > up && rawUserDict[ce - 1] == u'\r') --ce;
+                std::u16string line = TrimUtf16(rawUserDict.substr(up, ce - up));
+                up = (nl < ul) ? (nl + 1) : ul;
+                if (line.empty() || line[0] == u'#') continue;
+
+                size_t sp1 = line.find(u' ');
+                std::u16string word = (sp1 == std::u16string::npos) ? line : line.substr(0, sp1);
+                if (word.empty()) continue;
+
+                double w = medianWeight;
+                if (sp1 != std::u16string::npos) {
+                    size_t fs = sp1 + 1;
+                    while (fs < line.size() && line[fs] == u' ') ++fs;
+                    size_t sp2 = line.find(u' ', fs);
+                    if (sp2 == std::u16string::npos) sp2 = line.size();
+                    double freq = 0.0;
+                    if (ParseAsciiDouble(line.data() + fs, sp2 - fs, freq) && freq > 0.0) {
+                        w = std::log(freq / freqSum);
+                    }
+                }
+                AddJiebaWord(word, w);
+            }
+        }
+
+        hmm_ = ParseHmmModel(rawHmm);
+    }
+
+    void AddJiebaWord(const std::u16string& word, double logFreq) {
+        if (word.empty()) return;
+        char16_t fc = word[0];
+        TrieNode* node = rootNodes_[fc];
+        if (!node) {
+            node = mainArena_->AllocNode();
+            rootNodes_[fc] = node;
+        }
+        for (size_t i = 1; i < word.size(); ++i) {
+            node = mainArena_->GetOrAddChild(node, word[i]);
+        }
+        node->logFreq = logFreq;
+        node->isJiebaWord = true;
+    }
+
+    static std::unique_ptr<HmmModel> ParseHmmModel(const std::u16string& data) {
+        if (data.empty()) return nullptr;
+        std::unique_ptr<HmmModel> hmm(new HmmModel());
+        std::vector<std::pair<size_t, size_t>> lines;
+        lines.reserve(64);
+        size_t pos = 0, len = data.size();
+        while (pos <= len) {
+            size_t nl = data.find(u'\n', pos);
+            size_t end = (nl == std::u16string::npos) ? len : nl;
+            size_t ce = end;
+            if (ce > pos && data[ce - 1] == u'\r') --ce;
+            lines.emplace_back(pos, ce);
+            if (nl == std::u16string::npos) break;
+            pos = nl + 1;
+        }
+        static const int fileStateToInternal[4] = { 0, 2, 1, 3 }; // B,E,M,S -> B=0,M=1,E=2,S=3
+        size_t li = 0;
+        auto nextNonEmpty = [&]() -> bool {
+            while (li < lines.size()) {
+                size_t a = lines[li].first, b = lines[li].second;
+                while (a < b && IsWs(data[a])) ++a;
+                if (a < b && data[a] != u'#') return true;
+                ++li;
+            }
+            return false;
+        };
+        // prob_start
+        if (nextNonEmpty()) {
+            size_t a = lines[li].first, b = lines[li].second;
+            int col = 0;
+            size_t p = a;
+            while (p < b && col < 4) {
+                while (p < b && data[p] == u' ') ++p;
+                size_t ws = p;
+                while (p < b && data[p] != u' ') ++p;
+                double v = 0.0;
+                if (ParseAsciiDouble(data.data() + ws, p - ws, v)) {
+                    hmm->startP[fileStateToInternal[col]] = v;
+                }
+                ++col;
+            }
+            ++li;
+        }
+        // prob_trans (4 rows)
+        for (int r = 0; r < 4 && nextNonEmpty(); ++r) {
+            int fromS = fileStateToInternal[r];
+            size_t a = lines[li].first, b = lines[li].second;
+            int col = 0;
+            size_t p = a;
+            while (p < b && col < 4) {
+                while (p < b && data[p] == u' ') ++p;
+                size_t ws = p;
+                while (p < b && data[p] != u' ') ++p;
+                double v = 0.0;
+                if (ParseAsciiDouble(data.data() + ws, p - ws, v)) {
+                    hmm->transP[fromS * 4 + fileStateToInternal[col]] = v;
+                }
+                ++col;
+            }
+            ++li;
+        }
+        // prob_emit (4 rows: B, E, M, S)
+        for (int r = 0; r < 4 && nextNonEmpty(); ++r) {
+            int st = fileStateToInternal[r];
+            size_t a = lines[li].first, b = lines[li].second;
+            size_t p = a;
+            while (p < b) {
+                size_t comma = data.find(u',', p);
+                size_t segEnd = (comma == std::u16string::npos || comma > b) ? b : comma;
+                size_t colon = data.find(u':', p);
+                if (colon != std::u16string::npos && colon > p && colon < segEnd) {
+                    char16_t ch = data[p];
+                    double v = 0.0;
+                    if (ParseAsciiDouble(data.data() + colon + 1, segEnd - colon - 1, v)) {
+                        hmm->emitP[st][ch] = v;
+                    }
+                }
+                if (comma == std::u16string::npos || comma >= b) break;
+                p = comma + 1;
+            }
+            ++li;
+        }
+        return hmm;
+    }
+
+    // ------------------- Compat Normalization Helper -------------------
+    bool NormalizeCompatChunk(const char16_t* src, size_t len, std::vector<char16_t>& outBuf, int64_t& compatReplaces) const {
+        bool any = false;
+        compatReplaces = 0;
+        for (size_t i = 0; i < len; ++i) {
+            char16_t c = src[i];
+            if (compatBmp_[c] != 0u) { any = true; break; }
+            if (hasCompatP2_ && c == 0xD87E && i + 1 < len) {
+                char16_t lo = src[i + 1];
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    uint32_t cp = 0x10000 + (((static_cast<uint32_t>(c) - 0xD800) << 10) | (lo - 0xDC00));
+                    if (cp >= 0x2F800 && cp < 0x2F800 + compatP2_.size() && compatP2_[cp - 0x2F800] != 0u) {
+                        any = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!any) return false;
+
+        outBuf.clear();
+        outBuf.reserve(len);
+        for (size_t i = 0; i < len; ++i) {
+            char16_t c = src[i];
+            if (compatBmp_[c] != 0u) {
+                AppendCodePointU16(outBuf, compatBmp_[c]);
+                ++compatReplaces;
+                continue;
+            }
+            if (hasCompatP2_ && c == 0xD87E && i + 1 < len) {
+                char16_t lo = src[i + 1];
+                if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                    uint32_t cp = 0x10000 + (((static_cast<uint32_t>(c) - 0xD800) << 10) | (lo - 0xDC00));
+                    if (cp >= 0x2F800 && cp < 0x2F800 + compatP2_.size() && compatP2_[cp - 0x2F800] != 0u) {
+                        AppendCodePointU16(outBuf, compatP2_[cp - 0x2F800]);
+                        ++compatReplaces;
+                        ++i;
+                        continue;
+                    }
+                }
+            }
+            outBuf.push_back(c);
+        }
+        return true;
+    }
+
+    // ------------------- Stage 1 Fast FMM Chunk Conversion -------------------
+    void ConvertChunkFMM(const char16_t* inputBuf, size_t startOffset, size_t rawLen,
+                         char16_t* chunkOut, ThreadWorkspace& ws,
+                         int64_t& localReplaceCount, bool& useOverflow) const {
+        const char16_t* localInput = inputBuf + startOffset;
+        size_t len = rawLen;
+        localReplaceCount = 0;
+        useOverflow = false;
+        bool compatChecked = false;
+        ws.sb.clear();
+
+        const int32_t* fTbl = fastTable_.data();
+        const uint64_t* m1 = compactMask1_.data();
+        const uint64_t* m2 = compactMask2_.data();
+        TrieNode* const* roots = rootNodes_.data();
+
+        auto appendSb = [&](const char16_t* p, size_t n) {
+            if (n > 0) ws.sb.insert(ws.sb.end(), p, p + n);
+        };
+
+    restart_fmm:
+        size_t i = 0;
+        while (i < len) {
+            char16_t fc = localInput[i];
+            int32_t entry = fTbl[fc];
+
+            // L2 Fast Path: pure 1-char passthrough or 1->1 replace (zero Trie dereference!)
+            if (entry >= 0 && (entry & FAST_COMPAT_FLAG) == 0) {
+                char16_t outCh = static_cast<char16_t>(entry);
+                localReplaceCount += (entry >> 16) & 1;
+                if (useOverflow) ws.sb.push_back(outCh);
+                else chunkOut[i] = outCh;
+                ++i;
+                continue;
+            }
+
+            // Compat normalization triggered only when a real compat codepoint is encountered
+            if (!compatChecked && (entry & FAST_COMPAT_FLAG) != 0) {
+                compatChecked = true;
+                int64_t compatCnt = 0;
+                if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
+                    localInput = ws.compatBuf.data();
+                    len = ws.compatBuf.size();
+                    localReplaceCount = compatCnt;
+                    useOverflow = (len != rawLen);
+                    ws.sb.clear();
+                    goto restart_fmm;
+                }
+                // False positive (e.g., non-compat 0xD87E surrogate) -> fall through normally
+            }
+
+            // L1 Lookahead Mask Path: skip Trie if next char cannot continue any phrase
+            if ((entry & FAST_TRIE_ONLY_BIT) != 0 && (entry & FAST_FULL_COMPLEX_BIT) == 0) {
+                if (i + 1 >= len) {
+                    char16_t outCh = static_cast<char16_t>(entry);
+                    localReplaceCount += (entry >> 16) & 1;
+                    if (useOverflow) ws.sb.push_back(outCh);
+                    else chunkOut[i] = outCh;
+                    ++i;
+                    break;
+                }
+                char16_t nc = localInput[i + 1];
+                int32_t mIdx = (entry >> FAST_MASK_IDX_SHIFT) & FAST_MASK_IDX_MASK;
+                if ((m1[mIdx] & (1ULL << (nc & 63))) == 0 ||
+                    (m2[mIdx] & (1ULL << ((nc >> 6) & 63))) == 0) {
+                    char16_t outCh = static_cast<char16_t>(entry);
+                    localReplaceCount += (entry >> 16) & 1;
+                    if (useOverflow) ws.sb.push_back(outCh);
+                    else chunkOut[i] = outCh;
+                    ++i;
+                    continue;
+                }
+            }
+
+            // Full FMM Longest-Prefix Trie Match
+            TrieNode* node = roots[fc];
+            size_t matchLen = 0;
+            const char16_t* matchPtr = nullptr;
+            size_t matchTLen = 0;
+
+            if (node) {
+                if (node->HasValue()) {
+                    matchLen = 1;
+                    matchPtr = node->valuePtr;
+                    matchTLen = node->valueLen;
+                }
+                if (node->fastMask1 != 0 && i + 1 < len) {
+                    TrieNode* curr = node;
+                    size_t j = i + 1;
+                    while (j < len) {
+                        char16_t nc = localInput[j];
+                        if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                            (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                        TrieNode* nxt = curr->FindChild(nc);
+                        if (!nxt) break;
+                        curr = nxt;
+                        if (curr->HasValue()) {
+                            matchLen = (j - i) + 1;
+                            matchPtr = curr->valuePtr;
+                            matchTLen = curr->valueLen;
+                        }
+                        if (curr->fastMask1 == 0) break;
+                        ++j;
+                    }
+                }
+            }
+
+            if (matchPtr) {
+                bool changed = (matchTLen != matchLen) ||
+                               (std::memcmp(matchPtr, localInput + i, matchLen * sizeof(char16_t)) != 0);
+                if (changed) ++localReplaceCount;
+                if (useOverflow) {
+                    appendSb(matchPtr, matchTLen);
+                } else if (matchTLen == matchLen) {
+                    std::memcpy(chunkOut + i, matchPtr, matchTLen * sizeof(char16_t));
+                } else {
+                    useOverflow = true;
+                    if (i > 0) appendSb(chunkOut, i);
+                    appendSb(matchPtr, matchTLen);
+                }
+                i += matchLen;
+            } else {
+                if (useOverflow) ws.sb.push_back(fc);
+                else chunkOut[i] = fc;
+                ++i;
+            }
+        }
+    }
+
+    // ------------------- Official Standard Jieba (DAG + DP + HMM) -------------------
+    void RunViterbi(const HmmModel* hmm, ThreadWorkspace& ws,
+                    const char16_t* localInput, size_t startPtr, size_t obsLen) const {
+        ws.EnsureViterbi(obsLen);
+        int* bp = ws.bpBuf.data();
+        int* sp = ws.spBuf.data();
+        double prev[4], curr[4];
+
+        char16_t c0 = localInput[startPtr];
+        for (int s = 0; s < 4; ++s) prev[s] = hmm->startP[s] + hmm->emitP[s][c0];
+
+        const double* tr = hmm->transP;
+        for (size_t t = 1; t < obsLen; ++t) {
+            char16_t ch = localInput[startPtr + t];
+            size_t row = t * 4;
+            for (int y = 0; y < 4; ++y) {
+                double em = hmm->emitP[y][ch];
+                double best = -1e200;
+                int bestPrev = 0;
+                for (int y0 = 0; y0 < 4; ++y0) {
+                    double v = prev[y0] + tr[y0 * 4 + y] + em;
+                    if (v > best) { best = v; bestPrev = y0; }
+                }
+                curr[y] = best;
+                bp[row + y] = bestPrev;
+            }
+            std::memcpy(prev, curr, sizeof(prev));
+        }
+        // Best end state must be E(2) or S(3)
+        int state = (prev[2] >= prev[3]) ? 2 : 3;
+        for (size_t t = obsLen; t-- > 0;) {
+            sp[t] = state;
+            if (t > 0) state = bp[t * 4 + state];
+        }
+        int* routeNext = ws.routeNext.data();
+        TrieNode** routeNode = ws.routeNode.data();
+        size_t i = 0;
+        while (i < obsLen) {
+            int s = sp[i];
+            if (s == 0) { // B -> scan until E(2)
+                size_t j = i + 1;
+                while (j < obsLen && sp[j] != 2) ++j;
+                size_t endPos = (j < obsLen) ? (j + 1) : obsLen;
+                routeNext[startPtr + i] = static_cast<int>(startPtr + endPos);
+                routeNode[startPtr + i] = nullptr;
+                i = endPos;
+            } else {
+                routeNext[startPtr + i] = static_cast<int>(startPtr + i + 1);
+                routeNode[startPtr + i] = nullptr;
+                ++i;
+            }
+        }
+    }
+
+    void ConvertChunkJieba(const char16_t* inputBuf, size_t startOffset, size_t rawLen,
+                           char16_t* chunkOut, ThreadWorkspace& ws,
+                           int64_t& localReplaceCount, bool& useOverflow) const {
+        const char16_t* localInput = inputBuf + startOffset;
+        size_t len = rawLen;
+        localReplaceCount = 0;
+        useOverflow = false;
+        bool compatChecked = false;
+        ws.sb.clear();
+
+        TrieNode* const* roots = rootNodes_.data();
+        const int32_t* fTbl = fastTable_.data();
+
+        auto appendSb = [&](const char16_t* p, size_t n) {
+            if (n > 0) ws.sb.insert(ws.sb.end(), p, p + n);
+        };
+
+    restart_jieba:
+        ws.EnsureJieba(len);
+        double* routeScore = ws.routeScore.data();
+        int* routeNext = ws.routeNext.data();
+        TrieNode** routeNode = ws.routeNode.data();
+
+        // Stage 1: Backward DAG + DP (exact cppjieba probability model)
+        routeScore[len] = 0.0;
+        routeNext[len] = static_cast<int>(len);
+        routeNode[len] = nullptr;
+
+        for (size_t idx = len; idx-- > 0;) {
+            char16_t fc = localInput[idx];
+            if (!compatChecked && (fTbl[fc] & FAST_COMPAT_FLAG) != 0) {
+                compatChecked = true;
+                int64_t compatCnt = 0;
+                if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
+                    localInput = ws.compatBuf.data();
+                    len = ws.compatBuf.size();
+                    localReplaceCount = compatCnt;
+                    useOverflow = (len != rawLen);
+                    ws.sb.clear();
+                    goto restart_jieba;
+                }
+            }
+            if (fc < FAST_SKIP_LIMIT) {
+                double rs = routeScore[idx + 1];
+                routeScore[idx] = rs;
+                routeNext[idx] = static_cast<int>(idx + 1);
+                routeNode[idx] = nullptr;
+                continue;
+            }
+
+            TrieNode* node = roots[fc];
+            double singleW = (node && node->isJiebaWord) ? node->logFreq : jiebaMinWeight_;
+            double bestScore = singleW + routeScore[idx + 1];
+            int bestNext = static_cast<int>(idx + 1);
+            TrieNode* bestNode = node;
+
+            if (node && node->fastMask1 != 0 && idx + 1 < len) {
+                TrieNode* curr = node;
+                size_t j = idx + 1;
+                while (j < len && curr->fastMask1 != 0) {
+                    char16_t nc = localInput[j];
+                    if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                        (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                    TrieNode* nxt = curr->FindChild(nc);
+                    if (!nxt) break;
+                    curr = nxt;
+                    if (curr->isJiebaWord) {
+                        double sc = curr->logFreq + routeScore[j + 1];
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestNext = static_cast<int>(j + 1);
+                            bestNode = curr;
+                        }
+                    }
+                    ++j;
+                }
+            }
+            routeScore[idx] = bestScore;
+            routeNext[idx] = bestNext;
+            routeNode[idx] = bestNode;
+        }
+
+        // Stage 1.5: HMM Viterbi on consecutive OOV single CJK characters
+        if (hmm_) {
+            size_t ptr = 0;
+            while (ptr < len) {
+                size_t nxt = static_cast<size_t>(routeNext[ptr]);
+                char16_t ch = localInput[ptr];
+                if (nxt - ptr == 1 && ch >= 0x4E00 && ch <= 0x9FFF) {
+                    size_t endPtr = nxt;
+                    while (endPtr < len) {
+                        size_t n2 = static_cast<size_t>(routeNext[endPtr]);
+                        char16_t c2 = localInput[endPtr];
+                        if (n2 - endPtr == 1 && c2 >= 0x4E00 && c2 <= 0x9FFF) endPtr = n2;
+                        else break;
+                    }
+                    if (endPtr - ptr > 1) {
+                        RunViterbi(hmm_.get(), ws, localInput, ptr, endPtr - ptr);
+                    }
+                    ptr = endPtr;
+                } else {
+                    ptr = nxt;
+                }
+            }
+        }
+
+        // Stage 2: Convert each segmented word directly using single-pass OpenCC table
+        size_t i = 0;
+        while (i < len) {
+            size_t nxt = static_cast<size_t>(routeNext[i]);
+            size_t wLen = (nxt > i) ? (nxt - i) : 1;
+            char16_t fc = localInput[i];
+
+            if (wLen == 1) {
+                int32_t entry = fTbl[fc];
+                if (entry >= 0 && (entry & FAST_COMPAT_FLAG) == 0) {
+                    char16_t outCh = static_cast<char16_t>(entry);
+                    localReplaceCount += (entry >> 16) & 1;
+                    if (useOverflow) ws.sb.push_back(outCh);
+                    else chunkOut[i] = outCh;
+                } else {
+                    TrieNode* rn = roots[fc];
+                    if (rn && rn->HasValue()) {
+                        bool changed = (rn->valueLen != 1) || (rn->valuePtr[0] != fc);
+                        if (changed) ++localReplaceCount;
+                        if (useOverflow) {
+                            appendSb(rn->valuePtr, rn->valueLen);
+                        } else if (rn->valueLen == 1) {
+                            chunkOut[i] = rn->valuePtr[0];
+                        } else {
+                            useOverflow = true;
+                            if (i > 0) appendSb(chunkOut, i);
+                            appendSb(rn->valuePtr, rn->valueLen);
+                        }
+                    } else {
+                        if (useOverflow) ws.sb.push_back(fc);
+                        else chunkOut[i] = fc;
+                    }
+                }
+                i += 1;
+                continue;
+            }
+
+            // Multi-char segment: check exact OpenCC phrase match first
+            TrieNode* cached = routeNode[i];
+            if (cached && cached->HasValue()) {
+                bool changed = (cached->valueLen != wLen) ||
+                               (std::memcmp(cached->valuePtr, localInput + i, wLen * sizeof(char16_t)) != 0);
+                if (changed) ++localReplaceCount;
+                if (useOverflow) {
+                    appendSb(cached->valuePtr, cached->valueLen);
+                } else if (cached->valueLen == wLen) {
+                    std::memcpy(chunkOut + i, cached->valuePtr, wLen * sizeof(char16_t));
+                } else {
+                    useOverflow = true;
+                    if (i > 0) appendSb(chunkOut, i);
+                    appendSb(cached->valuePtr, cached->valueLen);
+                }
+                i += wLen;
+                continue;
+            }
+
+            // No exact phrase -> run clean FMM inside the segment boundary only (never clobbers ws.sb!)
+            const uint64_t* m1 = compactMask1_.data();
+            const uint64_t* m2 = compactMask2_.data();
+            size_t sub = 0;
+            while (sub < wLen) {
+                size_t pos = i + sub;
+                char16_t ch = localInput[pos];
+                int32_t e = fTbl[ch];
+                if (e >= 0 && (e & FAST_COMPAT_FLAG) == 0) {
+                    char16_t outCh = static_cast<char16_t>(e);
+                    localReplaceCount += (e >> 16) & 1;
+                    if (useOverflow) ws.sb.push_back(outCh);
+                    else chunkOut[pos] = outCh;
+                    ++sub;
+                    continue;
+                }
+                if ((e & FAST_TRIE_ONLY_BIT) != 0 && (e & FAST_FULL_COMPLEX_BIT) == 0) {
+                    if (sub + 1 >= wLen) {
+                        char16_t outCh = static_cast<char16_t>(e);
+                        localReplaceCount += (e >> 16) & 1;
+                        if (useOverflow) ws.sb.push_back(outCh);
+                        else chunkOut[pos] = outCh;
+                        ++sub;
+                        break;
+                    }
+                    char16_t nc = localInput[pos + 1];
+                    int32_t mIdx = (e >> FAST_MASK_IDX_SHIFT) & FAST_MASK_IDX_MASK;
+                    if ((m1[mIdx] & (1ULL << (nc & 63))) == 0 ||
+                        (m2[mIdx] & (1ULL << ((nc >> 6) & 63))) == 0) {
+                        char16_t outCh = static_cast<char16_t>(e);
+                        localReplaceCount += (e >> 16) & 1;
+                        if (useOverflow) ws.sb.push_back(outCh);
+                        else chunkOut[pos] = outCh;
+                        ++sub;
+                        continue;
+                    }
+                }
+                TrieNode* fNode = roots[ch];
+                size_t mLen = 0;
+                const char16_t* mPtr = nullptr;
+                size_t mTLen = 0;
+                if (fNode) {
+                    if (fNode->HasValue()) { mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen; }
+                    if (fNode->fastMask1 != 0 && sub + 1 < wLen) {
+                        TrieNode* cur = fNode;
+                        size_t scan = 1;
+                        while (sub + scan < wLen) {
+                            char16_t nc = localInput[pos + scan];
+                            if ((cur->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                (cur->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                            TrieNode* nxtN = cur->FindChild(nc);
+                            if (!nxtN) break;
+                            cur = nxtN;
+                            if (cur->HasValue()) { mLen = scan + 1; mPtr = cur->valuePtr; mTLen = cur->valueLen; }
+                            if (cur->fastMask1 == 0) break;
+                            ++scan;
+                        }
+                    }
+                }
+                if (mPtr) {
+                    bool changed = (mTLen != mLen) ||
+                                   (std::memcmp(mPtr, localInput + pos, mLen * sizeof(char16_t)) != 0);
+                    if (changed) ++localReplaceCount;
+                    if (useOverflow) {
+                        appendSb(mPtr, mTLen);
+                    } else if (mTLen == mLen) {
+                        std::memcpy(chunkOut + pos, mPtr, mTLen * sizeof(char16_t));
+                    } else {
+                        useOverflow = true;
+                        if (pos > 0) appendSb(chunkOut, pos);
+                        appendSb(mPtr, mTLen);
+                    }
+                    sub += mLen;
+                } else {
+                    if (useOverflow) ws.sb.push_back(ch);
+                    else chunkOut[pos] = ch;
+                    ++sub;
+                }
+            }
+            i += wLen;
+        }
+    }
+};
+
+// ============================================================================
+// 7. RAM Engine Cache (Auto-invalidated by dictionary file mtimes)
+// ============================================================================
+class EngineCache {
+public:
+    static EngineCache& Instance() {
+        static EngineCache inst;
+        return inst;
+    }
+
+    std::shared_ptr<const CompiledEngine> GetOrBuild(const EngineConfig& cfg, std::string& outError) {
+        std::string key = cfg.BuildKey();
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            auto it = cache_.find(key);
+            if (it != cache_.end() && it->second && it->second->AreWatchedFilesFresh()) {
+                return it->second;
+            }
+        }
+        std::shared_ptr<CompiledEngine> eng(new CompiledEngine());
+        if (!eng->Build(cfg, outError)) {
+            return nullptr;
+        }
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (cache_.size() >= 6 && cache_.find(key) == cache_.end()) {
+                cache_.clear();
+            }
+            cache_[key] = eng;
+        }
+        return eng;
+    }
+
+private:
+    std::mutex mu_;
+    std::unordered_map<std::string, std::shared_ptr<CompiledEngine>> cache_;
+};
+
+} // namespace opencc_ee
