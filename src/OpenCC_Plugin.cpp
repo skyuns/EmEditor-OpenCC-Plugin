@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.0
+// Version: 0.0.6.1
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -48,8 +48,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.0";
-static constexpr const char*    kPluginVersionA = "0.0.6.0";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.6.1";
+static constexpr const char*    kPluginVersionA = "0.0.6.1";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
 #ifdef OPENCC_MODE_T2S
@@ -58,6 +58,7 @@ static constexpr const wchar_t* kRegValueCapsEnablesExt = L"CapsLockEnablesExt";
 
 #include <windows.h>
 #include <windowsx.h>
+#include <commctrl.h>
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -102,10 +103,15 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDR_DICT_TW_PHRASES_REV     308
 
 #define IDD_PROPERTIES              401
-#define IDC_LBL_USAGE_GUIDE         1001
 #define IDC_CHK_CAPS_ENABLES_EXT    1002
 #define IDC_CHK_NORMALIZE_COMPAT    1003
 #define IDC_CHK_USE_CUSTOM_DICT     1004
+#define IDC_GRP_USAGE               1010
+#define IDC_LV_SHORTCUTS            1011
+#define IDC_GRP_OPTIONS             1012
+#define IDC_GRP_DICTS               1013
+#define IDC_LV_DICTS                1014
+#define IDC_LBL_VERSION             1015
 
 namespace {
 
@@ -293,147 +299,92 @@ struct PropsDlgCtx {
     bool capsEnablesExt;
 };
 
+void PopulateTwoColListView(HWND hLv,
+                            HWND hwndEditor,
+                            const wchar_t* col0Title,
+                            const wchar_t* col1Title,
+                            int col0Pct,
+                            bool reserveVScroll,
+                            const std::vector<std::pair<const wchar_t*, const wchar_t*>>& rows) {
+    if (!hLv || !IsWindow(hLv)) return;
+
+    SendMessageW(hLv, LVM_SETEXTENDEDLISTVIEWSTYLE,
+                 LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER,
+                 LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
+
+    RECT rc = {};
+    GetClientRect(hLv, &rc);
+    int availW = std::max<int>(100, static_cast<int>(rc.right - rc.left) -
+                                    (reserveVScroll ? GetSystemMetrics(SM_CXVSCROLL) : 0) - 2);
+    int w0 = (availW * col0Pct) / 100;
+    int w1 = std::max<int>(60, availW - w0);
+
+    LVCOLUMNW col = {};
+    col.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
+    col.cx = w0;
+    col.iSubItem = 0;
+    col.pszText = const_cast<LPWSTR>(col0Title);
+    SendMessageW(hLv, LVM_INSERTCOLUMNW, 0, reinterpret_cast<LPARAM>(&col));
+
+    col.cx = w1;
+    col.iSubItem = 1;
+    col.pszText = const_cast<LPWSTR>(col1Title);
+    SendMessageW(hLv, LVM_INSERTCOLUMNW, 1, reinterpret_cast<LPARAM>(&col));
+
+    for (size_t i = 0; i < rows.size(); ++i) {
+        LVITEMW item = {};
+        item.mask = LVIF_TEXT;
+        item.iItem = static_cast<int>(i);
+        item.iSubItem = 0;
+        item.pszText = const_cast<LPWSTR>(rows[i].first);
+        int idx = static_cast<int>(SendMessageW(hLv, LVM_INSERTITEMW, 0, reinterpret_cast<LPARAM>(&item)));
+        if (idx >= 0) {
+            LVITEMW sub = {};
+            sub.iSubItem = 1;
+            sub.pszText = const_cast<LPWSTR>(rows[i].second);
+            SendMessageW(hLv, LVM_SETITEMTEXTW, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(&sub));
+        }
+    }
+
+    if (hwndEditor && IsWindow(hwndEditor)) {
+        Editor_Info(hwndEditor, EI_INIT_LISTVIEW, reinterpret_cast<LPARAM>(hLv));
+    }
+}
+
 INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
     case WM_INITDIALOG: {
         PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(lParam);
         SetWindowLongPtrW(hDlg, DWLP_USER, reinterpret_cast<LONG_PTR>(ctx));
         if (ctx) {
+            const UINT lid = ctx->langId;
             const wchar_t* title = kIsT2S
-                ? PickLang(ctx->langId, L"OpenCC T2S - Properties", L"OpenCC T2S - 屬性與操作說明", L"OpenCC T2S - 属性与操作说明")
-                : PickLang(ctx->langId, L"OpenCC S2T - Properties", L"OpenCC S2T - 屬性與操作說明", L"OpenCC S2T - 属性与操作说明");
+                ? PickLang(lid, L"OpenCC T2S - Properties", L"OpenCC T2S - 屬性與操作說明", L"OpenCC T2S - 属性与操作说明")
+                : PickLang(lid, L"OpenCC S2T - Properties", L"OpenCC S2T - 屬性與操作說明", L"OpenCC S2T - 属性与操作说明");
             SetWindowTextW(hDlg, title);
 
-            const wchar_t* guideTC = kIsT2S
-                ? L"OpenCC Plugin v0.0.6.0 — 操作方式（點擊工具列按鈕）\r\n"
-                  L"───────────────────────────────────────────────────\r\n"
-                  L"• 直接點擊：執行 TW2S 繁簡轉換（內建基準 + 較新官方覆寫）\r\n"
-                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）\r\n"
-                  L"• Shift + 點擊：轉換地域用詞（TW2SP；按住 Alt 時由 Alt 優先略過）\r\n"
-                  L"• Alt + 點擊：略過台灣字形與地域用詞（純 T2S，優先於 Shift）\r\n"
-                  L"• Caps Lock：切換擴充字轉換（TSCharactersExt；預設對齊官方關閉）\r\n"
-                  L"\r\n"
-                  L"外部詞庫資料夾（皆選配，請放於與 DLL 同目錄下的 dictionary\\）：\r\n"
-                  L"▸ 官方覆寫（檔案修改時間新於 DLL 時生效）\r\n"
-                  L"  • TSPhrases.txt / TSCharacters.txt：繁轉簡短語／單字（含擴充候選）\r\n"
-                  L"  • TWVariants.txt / TWVariantsRevPhrases.txt：台灣異體字／反轉詞\r\n"
-                  L"  • TWPhrasesRev.txt：台灣慣用詞反向對照表（Shift / TW2SP 用）\r\n"
-                  L"  • CJK_Compatibility_Ideographs.txt：相容漢字正規化（存在即覆寫）\r\n"
-                  L"▸ 客製化詞庫（預設關閉，勾選下方啟用時才讀取）\r\n"
-                  L"  • T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt\r\n"
-                  L"▸ 結巴分詞詞庫（不包進 DLL，需自行放入 dictionary\\）\r\n"
-                  L"  • dict.txt.big：繁簡通用主詞庫（T2S 優先載入；缺則用 jieba.dict.utf8）\r\n"
-                  L"  • hmm_model.utf8：未登錄詞 HMM 隱馬可夫模型\r\n"
-                  L"  • user.dict.utf8：使用者自訂分詞詞典（永不過濾）"
-                : L"OpenCC Plugin v0.0.6.0 — 操作方式（點擊工具列按鈕）\r\n"
-                  L"───────────────────────────────────────────────────\r\n"
-                  L"• 直接點擊：執行 S2TW 繁簡轉換（內建基準 + 較新官方覆寫）\r\n"
-                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）\r\n"
-                  L"• Shift + 點擊：轉換地域用詞（S2TWP；按住 Alt 時由 Alt 優先略過）\r\n"
-                  L"• Alt + 點擊：略過台灣字形與地域用詞（純 S2T，優先於 Shift）\r\n"
-                  L"\r\n"
-                  L"外部詞庫資料夾（皆選配，請放於與 DLL 同目錄下的 dictionary\\）：\r\n"
-                  L"▸ 官方覆寫（檔案修改時間新於 DLL 時生效）\r\n"
-                  L"  • STPhrases.txt / STCharacters.txt：簡轉繁主短語／單字詞庫\r\n"
-                  L"  • STPhrases_GeneratedFromRegionalPhrases.txt：區域詞衍生防護短語\r\n"
-                  L"  • TWVariants.txt / TWVariantsPhrases.txt：台灣字形／防護短語\r\n"
-                  L"  • TWPhrases.txt：台灣慣用詞對照表（Shift / S2TWP 用）\r\n"
-                  L"  • CJK_Compatibility_Ideographs.txt：相容漢字正規化（存在即覆寫）\r\n"
-                  L"▸ 客製化詞庫（預設關閉，勾選下方啟用時才讀取）\r\n"
-                  L"  • S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt\r\n"
-                  L"▸ 結巴分詞詞庫（不包進 DLL，需自行放入 dictionary\\）\r\n"
-                  L"  • jieba.dict.utf8：簡體主詞庫（S2T 優先載入；缺則用 dict.txt.big）\r\n"
-                  L"  • hmm_model.utf8：未登錄詞 HMM 隱馬可夫模型\r\n"
-                  L"  • user.dict.utf8：使用者自訂分詞詞典（永不過濾）";
-
-            const wchar_t* guideSC = kIsT2S
-                ? L"OpenCC Plugin v0.0.6.0 — 操作方式（点击工具栏按钮）\r\n"
-                  L"───────────────────────────────────────────────────\r\n"
-                  L"• 直接点击：执行 TW2S 繁简转换（内置基准 + 较新官方覆盖）\r\n"
-                  L"• Ctrl + 点击：启用官方标准结巴分词（需于 dictionary\\ 放置词库）\r\n"
-                  L"• Shift + 点击：转换地域用词（TW2SP；按住 Alt 时由 Alt 优先略过）\r\n"
-                  L"• Alt + 点击：略过台湾字形与地域用词（纯 T2S，优先于 Shift）\r\n"
-                  L"• Caps Lock：切换扩展字转换（TSCharactersExt；默认对齐官方关闭）\r\n"
-                  L"\r\n"
-                  L"外部词库文件夹（皆选配，请放于与 DLL 同目录下的 dictionary\\）：\r\n"
-                  L"▸ 官方覆盖（文件修改时间新于 DLL 时生效）\r\n"
-                  L"  • TSPhrases.txt / TSCharacters.txt：繁转简短语／单字（含扩展候选）\r\n"
-                  L"  • TWVariants.txt / TWVariantsRevPhrases.txt：台湾异体字／反转词\r\n"
-                  L"  • TWPhrasesRev.txt：台湾惯用词反向对照表（Shift / TW2SP 用）\r\n"
-                  L"  • CJK_Compatibility_Ideographs.txt：兼容汉字归一化（存在即覆盖）\r\n"
-                  L"▸ 定制化词库（默认关闭，勾选下方启用时才读取）\r\n"
-                  L"  • T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt\r\n"
-                  L"▸ 结巴分词词库（不包进 DLL，需自行放入 dictionary\\）\r\n"
-                  L"  • dict.txt.big：繁简通用主词库（T2S 优先载入；缺则用 jieba.dict.utf8）\r\n"
-                  L"  • hmm_model.utf8：未登录词 HMM 隐马尔可夫模型\r\n"
-                  L"  • user.dict.utf8：用户自定义分词词典（永不过滤）"
-                : L"OpenCC Plugin v0.0.6.0 — 操作方式（点击工具栏按钮）\r\n"
-                  L"───────────────────────────────────────────────────\r\n"
-                  L"• 直接点击：执行 S2TW 繁简转换（内置基准 + 较新官方覆盖）\r\n"
-                  L"• Ctrl + 点击：启用官方标准结巴分词（需于 dictionary\\ 放置词库）\r\n"
-                  L"• Shift + 点击：转换地域用词（S2TWP；按住 Alt 时由 Alt 优先略过）\r\n"
-                  L"• Alt + 点击：略过台湾字形与地域用词（纯 S2T，优先于 Shift）\r\n"
-                  L"\r\n"
-                  L"外部词库文件夹（皆选配，请放于与 DLL 同目录下的 dictionary\\）：\r\n"
-                  L"▸ 官方覆盖（文件修改时间新于 DLL 时生效）\r\n"
-                  L"  • STPhrases.txt / STCharacters.txt：简转繁主短语／单字词库\r\n"
-                  L"  • STPhrases_GeneratedFromRegionalPhrases.txt：区域词衍生防护短语\r\n"
-                  L"  • TWVariants.txt / TWVariantsPhrases.txt：台湾字形／防护短语\r\n"
-                  L"  • TWPhrases.txt：台湾惯用词对照表（Shift / S2TWP 用）\r\n"
-                  L"  • CJK_Compatibility_Ideographs.txt：兼容汉字归一化（存在即覆盖）\r\n"
-                  L"▸ 定制化词库（默认关闭，勾选下方启用时才读取）\r\n"
-                  L"  • S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt\r\n"
-                  L"▸ 结巴分词词库（不包进 DLL，需自行放入 dictionary\\）\r\n"
-                  L"  • jieba.dict.utf8：简体主词库（S2T 优先载入；缺则用 dict.txt.big）\r\n"
-                  L"  • hmm_model.utf8：未登录词 HMM 隐马尔可夫模型\r\n"
-                  L"  • user.dict.utf8：用户自定义分词词典（永不过滤）";
-
-            const wchar_t* guideEN = kIsT2S
-                ? L"OpenCC Plugin v0.0.6.0 — Usage Guide (Toolbar Click)\r\n"
-                  L"───────────────────────────────────────────────────\r\n"
-                  L"• Click: Execute TW2S conversion (built-in + newer official dicts)\r\n"
-                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict in dictionary\\)\r\n"
-                  L"• Shift + Click: Regional idioms (TW2SP; Alt takes priority if both held)\r\n"
-                  L"• Alt + Click: Skip TW variants & idioms (pure T2S; overrides Shift)\r\n"
-                  L"• Caps Lock: Toggle extended tofu-risk chars (TSCharactersExt; default OFF)\r\n"
-                  L"\r\n"
-                  L"Optional dictionary\\ folder next to DLL:\r\n"
-                  L"▸ Official overrides (active when newer than DLL)\r\n"
-                  L"  • TSPhrases.txt / TSCharacters.txt: T->S phrases / chars (incl. ext)\r\n"
-                  L"  • TWVariants.txt / TWVariantsRevPhrases.txt: TW variants & rev phrases\r\n"
-                  L"  • TWPhrasesRev.txt: Taiwan regional idioms reverse (Shift / TW2SP)\r\n"
-                  L"  • CJK_Compatibility_Ideographs.txt: Compat normalization (always overrides)\r\n"
-                  L"▸ Custom files (OFF by default; enable below to load)\r\n"
-                  L"  • T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt\r\n"
-                  L"▸ Jieba files (NOT bundled; place under dictionary\\)\r\n"
-                  L"  • dict.txt.big: Trad+Simp main dict (preferred for T2S)\r\n"
-                  L"  • hmm_model.utf8: HMM model for OOV words\r\n"
-                  L"  • user.dict.utf8: Custom user segmentation dict (never pruned)"
-                : L"OpenCC Plugin v0.0.6.0 — Usage Guide (Toolbar Click)\r\n"
-                  L"───────────────────────────────────────────────────\r\n"
-                  L"• Click: Execute S2TW conversion (built-in + newer official dicts)\r\n"
-                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict in dictionary\\)\r\n"
-                  L"• Shift + Click: Regional idioms (S2TWP; Alt takes priority if both held)\r\n"
-                  L"• Alt + Click: Skip TW variants & idioms (pure S2T; overrides Shift)\r\n"
-                  L"\r\n"
-                  L"Optional dictionary\\ folder next to DLL:\r\n"
-                  L"▸ Official overrides (active when newer than DLL)\r\n"
-                  L"  • STPhrases.txt / STCharacters.txt: S->T phrases / single chars\r\n"
-                  L"  • STPhrases_GeneratedFromRegionalPhrases.txt: Regional guard phrases\r\n"
-                  L"  • TWVariants.txt / TWVariantsPhrases.txt: TW variants & guard phrases\r\n"
-                  L"  • TWPhrases.txt: Taiwan regional idioms (Shift / S2TWP)\r\n"
-                  L"  • CJK_Compatibility_Ideographs.txt: Compat normalization (always overrides)\r\n"
-                  L"▸ Custom files (OFF by default; enable below to load)\r\n"
-                  L"  • S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt\r\n"
-                  L"▸ Jieba files (NOT bundled; place under dictionary\\)\r\n"
-                  L"  • jieba.dict.utf8: Simp main dict (preferred for S2T; else dict.txt.big)\r\n"
-                  L"  • hmm_model.utf8: HMM model for OOV words\r\n"
-                  L"  • user.dict.utf8: Custom user segmentation dict (never pruned)";
-
-            SetDlgItemTextW(hDlg, IDC_LBL_USAGE_GUIDE, PickLang(ctx->langId, guideEN, guideTC, guideSC));
+            SetDlgItemTextW(hDlg, IDC_GRP_USAGE, PickLang(
+                lid,
+                L"Usage (Toolbar Click)",
+                L"操作方式（點擊工具列按鈕）",
+                L"操作方式（点击工具栏按钮）"
+            ));
+            SetDlgItemTextW(hDlg, IDC_GRP_OPTIONS, PickLang(
+                lid,
+                L"Options",
+                L"選項",
+                L"选项"
+            ));
+            SetDlgItemTextW(hDlg, IDC_GRP_DICTS, PickLang(
+                lid,
+                L"External Dictionaries (optional, under dictionary\\)",
+                L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
+                L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
+            ));
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.1");
 
             SetDlgItemTextW(hDlg, IDC_CHK_NORMALIZE_COMPAT, PickLang(
-                ctx->langId,
+                lid,
                 L"Enable CJK Compatibility Ideographs normalization (default ON, official OpenCC)",
                 L"啟用 CJK 相容漢字正規化（預設勾選，對齊官方 OpenCC）",
                 L"启用 CJK 兼容汉字归一化（默认勾选，对齐官方 OpenCC）"
@@ -441,7 +392,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             CheckDlgButton(hDlg, IDC_CHK_NORMALIZE_COMPAT, ctx->normalizeCompat ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_USE_CUSTOM_DICT, PickLang(
-                ctx->langId,
+                lid,
                 L"Enable custom dictionaries in dictionary\\ (default OFF; shows \"Custom\")",
                 L"啟用客製化詞庫（預設關閉；讀取 *raw*.txt 並於狀態列加註「客製」）",
                 L"启用定制化词库（默认关闭；读取 *raw*.txt 并于状态栏加注“定制”）"
@@ -450,20 +401,178 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 
 #ifdef OPENCC_MODE_T2S
             SetDlgItemTextW(hDlg, IDC_CHK_CAPS_ENABLES_EXT, PickLang(
-                ctx->langId,
+                lid,
                 L"Caps Lock ON enables extended characters (TSCharactersExt).\nUncheck to invert (ON by default; Caps Lock ON disables).",
                 L"開啟 Caps Lock 時啟用擴充字轉換（TSCharactersExt，預設勾選）。\n取消勾選可反轉（平常啟用，開啟 Caps Lock 時停用）。",
                 L"开启 Caps Lock 时启用扩展字转换（TSCharactersExt，默认勾选）。\n取消勾选可反转（平常启用，开启 Caps Lock 时停用）。"
             ));
             CheckDlgButton(hDlg, IDC_CHK_CAPS_ENABLES_EXT, ctx->capsEnablesExt ? BST_CHECKED : BST_UNCHECKED);
 #endif
-            SetDlgItemTextW(hDlg, IDOK, PickLang(ctx->langId, L"OK", L"確定", L"确定"));
-            SetDlgItemTextW(hDlg, IDCANCEL, PickLang(ctx->langId, L"Cancel", L"取消", L"取消"));
+            SetDlgItemTextW(hDlg, IDOK, PickLang(lid, L"OK", L"確定", L"确定"));
+            SetDlgItemTextW(hDlg, IDCANCEL, PickLang(lid, L"Cancel", L"取消", L"取消"));
 
-            // Apply EmEditor Very Dark theme if supported
+            // Apply EmEditor Very Dark theme to dialog BEFORE initializing ListViews
             if (ctx->hwndEditor && IsWindow(ctx->hwndEditor)) {
                 Editor_Info(ctx->hwndEditor, EI_WM_INITDIALOG, reinterpret_cast<LPARAM>(hDlg));
             }
+
+            // Populate Shortcut ListView
+            std::vector<std::pair<const wchar_t*, const wchar_t*>> shortcutRows;
+            if (lid == 1028 || lid == 3076 || lid == 5124) {
+                if (kIsT2S) {
+                    shortcutRows = {
+                        { L"直接點擊",     L"執行 TW2S 繁簡轉換（內建基準 + 較新官方覆寫）" },
+                        { L"Ctrl + 點擊",  L"啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）" },
+                        { L"Shift + 點擊", L"轉換地域用詞（TW2SP；同時按 Alt 時由 Alt 優先略過）" },
+                        { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 T2S，優先於 Shift）" },
+                        { L"Caps Lock",    L"切換擴充字轉換（TSCharactersExt；預設對齊官方關閉）" }
+                    };
+                } else {
+                    shortcutRows = {
+                        { L"直接點擊",     L"執行 S2TW 繁簡轉換（內建基準 + 較新官方覆寫）" },
+                        { L"Ctrl + 點擊",  L"啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）" },
+                        { L"Shift + 點擊", L"轉換地域用詞（S2TWP；同時按 Alt 時由 Alt 優先略過）" },
+                        { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 S2T，優先於 Shift）" }
+                    };
+                }
+            } else if (lid == 2052 || lid == 4100) {
+                if (kIsT2S) {
+                    shortcutRows = {
+                        { L"直接点击",     L"执行 TW2S 繁简转换（内置基准 + 较新官方覆盖）" },
+                        { L"Ctrl + 点击",  L"启用官方标准结巴分词（需于 dictionary\\ 放置词库）" },
+                        { L"Shift + 点击", L"转换地域用词（TW2SP；同时按 Alt 时由 Alt 优先略过）" },
+                        { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 T2S，优先于 Shift）" },
+                        { L"Caps Lock",    L"切换扩展字转换（TSCharactersExt；默认对齐官方关闭）" }
+                    };
+                } else {
+                    shortcutRows = {
+                        { L"直接点击",     L"执行 S2TW 繁简转换（内置基准 + 较新官方覆盖）" },
+                        { L"Ctrl + 点击",  L"启用官方标准结巴分词（需于 dictionary\\ 放置词库）" },
+                        { L"Shift + 点击", L"转换地域用词（S2TWP；同时按 Alt 时由 Alt 优先略过）" },
+                        { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 S2T，优先于 Shift）" }
+                    };
+                }
+            } else {
+                if (kIsT2S) {
+                    shortcutRows = {
+                        { L"Click",         L"Execute TW2S conversion (built-in + newer official dicts)" },
+                        { L"Ctrl + Click",  L"Enable official cppjieba (requires dict in dictionary\\)" },
+                        { L"Shift + Click", L"Convert regional idioms (TW2SP; Alt overrides Shift)" },
+                        { L"Alt + Click",   L"Skip TW variants & idioms (pure T2S; overrides Shift)" },
+                        { L"Caps Lock",     L"Toggle extended chars (TSCharactersExt; default OFF)" }
+                    };
+                } else {
+                    shortcutRows = {
+                        { L"Click",         L"Execute S2TW conversion (built-in + newer official dicts)" },
+                        { L"Ctrl + Click",  L"Enable official cppjieba (requires dict in dictionary\\)" },
+                        { L"Shift + Click", L"Convert regional idioms (S2TWP; Alt overrides Shift)" },
+                        { L"Alt + Click",   L"Skip TW variants & idioms (pure S2T; overrides Shift)" }
+                    };
+                }
+            }
+            PopulateTwoColListView(
+                GetDlgItem(hDlg, IDC_LV_SHORTCUTS),
+                ctx->hwndEditor,
+                PickLang(lid, L"Shortcut", L"按鍵組合", L"按键组合"),
+                PickLang(lid, L"Description", L"描述", L"描述"),
+                24,
+                false,
+                shortcutRows
+            );
+
+            // Populate External Dictionaries ListView
+            std::vector<std::pair<const wchar_t*, const wchar_t*>> dictRows;
+            if (lid == 1028 || lid == 3076 || lid == 5124) {
+                if (kIsT2S) {
+                    dictRows = {
+                        { L"TSPhrases.txt",                    L"[官方覆寫] 繁轉簡短語（新於 DLL 時生效）" },
+                        { L"TSCharacters.txt",                 L"[官方覆寫] 繁轉簡單字（含擴充候選，新於 DLL 時生效）" },
+                        { L"TWVariants.txt",                   L"[官方覆寫] 台灣標準異體字（新於 DLL 時生效）" },
+                        { L"TWVariantsRevPhrases.txt",         L"[官方覆寫] 台灣異體字反向防護短語（新於 DLL 時生效）" },
+                        { L"TWPhrasesRev.txt",                 L"[官方覆寫] 台灣慣用詞反向表（Shift / TW2SP）" },
+                        { L"CJK_Compatibility_Ideographs.txt", L"[官方覆寫] CJK 相容漢字正規化（存在即覆寫）" },
+                        { L"T2SrawPhraseExpandedData.txt",     L"[客製・區塊 B] 優先覆寫官方主詞庫（需勾選客製）" },
+                        { L"T2SrawExceptionData.txt",          L"[客製・區塊 E] 最高優先鎖定最終輸出（需勾選客製）" },
+                        { L"dict.txt.big / hmm / user.dict",   L"[結巴詞庫] 不內建；T2S 優先讀 dict.txt.big" }
+                    };
+                } else {
+                    dictRows = {
+                        { L"STPhrases.txt",                              L"[官方覆寫] 簡轉繁主短語（新於 DLL 時生效）" },
+                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[官方覆寫] 區域詞衍生防護短語（新於 DLL 時生效）" },
+                        { L"STCharacters.txt",                           L"[官方覆寫] 簡轉繁單字（新於 DLL 時生效）" },
+                        { L"TWVariants.txt",                             L"[官方覆寫] 台灣標準異體字（新於 DLL 時生效）" },
+                        { L"TWVariantsPhrases.txt",                      L"[官方覆寫] 台灣異體字正向防護短語（新於 DLL 時生效）" },
+                        { L"TWPhrases.txt",                              L"[官方覆寫] 台灣慣用詞表（Shift / S2TWP）" },
+                        { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆寫] CJK 相容漢字正規化（存在即覆寫）" },
+                        { L"S2TrawPhraseExpandedData.txt",               L"[客製・區塊 B] 優先覆寫官方主詞庫（需勾選客製）" },
+                        { L"S2TrawExceptionData.txt",                    L"[客製・區塊 E] 最高優先鎖定最終輸出（需勾選客製）" },
+                        { L"jieba.dict.utf8 / hmm / user.dict",          L"[結巴詞庫] 不內建；S2T 優先讀 jieba.dict.utf8" }
+                    };
+                }
+            } else if (lid == 2052 || lid == 4100) {
+                if (kIsT2S) {
+                    dictRows = {
+                        { L"TSPhrases.txt",                    L"[官方覆盖] 繁转简短语（新于 DLL 时生效）" },
+                        { L"TSCharacters.txt",                 L"[官方覆盖] 繁转简单字（含扩展候选，新于 DLL 时生效）" },
+                        { L"TWVariants.txt",                   L"[官方覆盖] 台湾标准异体字（新于 DLL 时生效）" },
+                        { L"TWVariantsRevPhrases.txt",         L"[官方覆盖] 台湾异体字反向防护短语（新于 DLL 时生效）" },
+                        { L"TWPhrasesRev.txt",                 L"[官方覆盖] 台湾惯用词反向表（Shift / TW2SP）" },
+                        { L"CJK_Compatibility_Ideographs.txt", L"[官方覆盖] CJK 兼容汉字归一化（存在即覆盖）" },
+                        { L"T2SrawPhraseExpandedData.txt",     L"[定制・区块 B] 优先覆盖官方主词库（需勾选定制）" },
+                        { L"T2SrawExceptionData.txt",          L"[定制・区块 E] 最高优先锁定最终输出（需勾选定制）" },
+                        { L"dict.txt.big / hmm / user.dict",   L"[结巴词库] 不内置；T2S 优先读 dict.txt.big" }
+                    };
+                } else {
+                    dictRows = {
+                        { L"STPhrases.txt",                              L"[官方覆盖] 简转繁主短语（新于 DLL 时生效）" },
+                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[官方覆盖] 区域词衍生防护短语（新于 DLL 时生效）" },
+                        { L"STCharacters.txt",                           L"[官方覆盖] 简转繁单字（新于 DLL 时生效）" },
+                        { L"TWVariants.txt",                             L"[官方覆盖] 台湾标准异体字（新于 DLL 时生效）" },
+                        { L"TWVariantsPhrases.txt",                      L"[官方覆盖] 台湾异体字正向防护短语（新于 DLL 时生效）" },
+                        { L"TWPhrases.txt",                              L"[官方覆盖] 台湾惯用词表（Shift / S2TWP）" },
+                        { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆盖] CJK 兼容汉字归一化（存在即覆盖）" },
+                        { L"S2TrawPhraseExpandedData.txt",               L"[定制・区块 B] 优先覆盖官方主词库（需勾选定制）" },
+                        { L"S2TrawExceptionData.txt",                    L"[定制・区块 E] 最高优先锁定最终输出（需勾选定制）" },
+                        { L"jieba.dict.utf8 / hmm / user.dict",          L"[结巴词库] 不内置；S2T 优先读 jieba.dict.utf8" }
+                    };
+                }
+            } else {
+                if (kIsT2S) {
+                    dictRows = {
+                        { L"TSPhrases.txt",                    L"[Official] T->S phrases (when newer than DLL)" },
+                        { L"TSCharacters.txt",                 L"[Official] T->S chars incl. ext (when newer)" },
+                        { L"TWVariants.txt",                   L"[Official] TW standard variants (when newer)" },
+                        { L"TWVariantsRevPhrases.txt",         L"[Official] TW variant rev guard phrases (when newer)" },
+                        { L"TWPhrasesRev.txt",                 L"[Official] TW idioms reverse (Shift / TW2SP)" },
+                        { L"CJK_Compatibility_Ideographs.txt", L"[Official] CJK compat table (always overrides)" },
+                        { L"T2SrawPhraseExpandedData.txt",     L"[Custom・Block B] Overrides base dicts (opt-in)" },
+                        { L"T2SrawExceptionData.txt",          L"[Custom・Block E] Locks final output (opt-in)" },
+                        { L"dict.txt.big / hmm / user.dict",   L"[Jieba] Not bundled; T2S prefers dict.txt.big" }
+                    };
+                } else {
+                    dictRows = {
+                        { L"STPhrases.txt",                              L"[Official] S->T main phrases (when newer than DLL)" },
+                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[Official] Regional guard phrases (when newer)" },
+                        { L"STCharacters.txt",                           L"[Official] S->T single chars (when newer)" },
+                        { L"TWVariants.txt",                             L"[Official] TW standard variants (when newer)" },
+                        { L"TWVariantsPhrases.txt",                      L"[Official] TW variant guard phrases (when newer)" },
+                        { L"TWPhrases.txt",                              L"[Official] TW idioms (Shift / S2TWP)" },
+                        { L"CJK_Compatibility_Ideographs.txt",           L"[Official] CJK compat table (always overrides)" },
+                        { L"S2TrawPhraseExpandedData.txt",               L"[Custom・Block B] Overrides base dicts (opt-in)" },
+                        { L"S2TrawExceptionData.txt",                    L"[Custom・Block E] Locks final output (opt-in)" },
+                        { L"jieba.dict.utf8 / hmm / user.dict",          L"[Jieba] Not bundled; S2T prefers jieba.dict.utf8" }
+                    };
+                }
+            }
+            PopulateTwoColListView(
+                GetDlgItem(hDlg, IDC_LV_DICTS),
+                ctx->hwndEditor,
+                PickLang(lid, L"File Name (dictionary\\)", L"檔案名稱 (dictionary\\)", L"文件名 (dictionary\\)"),
+                PickLang(lid, L"Purpose & Activation", L"用途與生效條件", L"用途与生效条件"),
+                44,
+                true,
+                dictRows
+            );
         }
         return TRUE;
     }

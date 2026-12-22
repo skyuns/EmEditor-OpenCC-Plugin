@@ -821,12 +821,12 @@ public:
 
         if (!cfg_.isT2S) {
             // ================= S2TW / S2T (Single-Pass Pre-Merge) =================
-            // Stage A: parse S -> T base mappings (STPhrases > Regional > expanded > chars)
+            // Stage A: parse S -> T base mappings (expanded (Block B) > STPhrases > Regional > chars)
             std::unordered_map<std::u16string, std::u16string> baseST;
             baseST.reserve(65536);
+            if (!rawPhraseExp.empty()) ParseBaseDict(rawPhraseExp, false, baseST);
             ParseBaseDict(rawPhrases, false, baseST);
             if (!rawRegionalPhrases.empty()) ParseBaseDict(rawRegionalPhrases, false, baseST);
-            if (!rawPhraseExp.empty()) ParseBaseDict(rawPhraseExp, false, baseST);
             ParseBaseDict(rawChars, false, baseST);
 
             if (!cfg_.isAlt) {
@@ -1030,10 +1030,11 @@ public:
             }
         } else {
             // ================= TW2S / T2S (Single-Pass Pre-Merge) =================
+            // Stage A: parse T -> S base mappings (expanded (Block B) > TSPhrases > chars)
             std::unordered_map<std::u16string, std::u16string> baseTS;
             baseTS.reserve(16384);
-            ParseBaseDict(rawPhrases, false, baseTS);
             if (!rawPhraseExp.empty()) ParseBaseDict(rawPhraseExp, false, baseTS);
+            ParseBaseDict(rawPhrases, false, baseTS);
             ParseBaseDict(rawChars, cfg_.charactersExt, baseTS);
 
             // Helper: apply T -> S (using baseTS + exceptionMap) onto a Traditional phrase
