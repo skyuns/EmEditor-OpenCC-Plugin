@@ -601,15 +601,20 @@ struct BuiltinDicts {
     size_t twVariantsRevPhrasesLen = 0;
     const char* regionalPhrases = "";      // S2T -> STPhrases_GeneratedFromRegionalPhrases.txt
     size_t regionalPhrasesLen = 0;
+    const char* twPhrases = "";            // S2T -> TWPhrases.txt (for Shift / s2twp)
+    size_t twPhrasesLen = 0;
+    const char* twPhrasesRev = "";         // T2S -> TWPhrasesRev.txt (for Shift / tw2sp)
+    size_t twPhrasesRevLen = 0;
 };
 
 struct EngineConfig {
-    bool isT2S = true;       // true = TW2S/T2S, false = S2TW/S2T
-    bool isAlt = false;      // Alt: skip TWVariants (pure T2S / S2T)
-    bool isShift = false;    // Shift: pure standard OpenCC (skip custom expansion/exception files)
-    bool wantJieba = false;  // Ctrl: enable Jieba if dictionary/dict.txt.big or jieba.dict.utf8 exists
-    bool charactersExt = false; // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
-    bool normalizeCompat = true; // CJK Compatibility Ideographs normalization (official default: true)
+    bool isT2S = true;            // true = TW2S/T2S, false = S2TW/S2T
+    bool isAlt = false;           // Alt: skip TWVariants & regional phrases (priority over Shift)
+    bool twPhrases = false;       // Shift (when !isAlt): enable regional vocabulary (S2TWP / TW2SP)
+    bool useCustomDict = false;   // Properties checkbox (default false): load custom phrase/exception files
+    bool wantJieba = false;       // Ctrl: enable Jieba if dictionary/dict.txt.big or jieba.dict.utf8 exists
+    bool charactersExt = false;   // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
+    bool normalizeCompat = true;  // CJK Compatibility Ideographs normalization (official default: true)
     int threadCount = 4;
     std::u16string dictDir;
     uint64_t dllMtime = 0;
@@ -618,7 +623,8 @@ struct EngineConfig {
     std::string BuildKey() const {
         return std::string(isT2S ? "T2S" : "S2T") +
                (isAlt ? "|A1" : "|A0") +
-               (isShift ? "|S1" : "|S0") +
+               ((twPhrases && !isAlt) ? "|P1" : "|P0") +
+               (useCustomDict ? "|U1" : "|U0") +
                (wantJieba ? "|J1" : "|J0") +
                (charactersExt ? "|E1" : "|E0") +
                (normalizeCompat ? "|C1" : "|C0") +
@@ -662,6 +668,8 @@ class CompiledEngine {
 public:
     bool effectiveJieba = false;
     bool effectiveTwVariants = false;
+    bool effectiveTwPhrases = false;
+    bool effectiveCustomDict = false;
     std::vector<std::pair<std::u16string, uint64_t>> watchedFiles;
 
     static constexpr int32_t FAST_CHANGED_BIT       = 0x00010000;
@@ -688,7 +696,10 @@ public:
     bool Build(const EngineConfig& inCfg, std::string& outError) {
         cfg_ = inCfg;
         watchedFiles.clear();
+        const bool enableTwPhrases = (!cfg_.isAlt && cfg_.twPhrases);
         effectiveTwVariants = !cfg_.isAlt;
+        effectiveTwPhrases = enableTwPhrases;
+        effectiveCustomDict = false;
 
         // 1. Build CJK Compatibility Ideographs table (compact O(1) array + optional external override)
         compatBmp_.assign(65536, 0u);
@@ -741,14 +752,14 @@ public:
             return u"";
         };
 
-        // Helper: load custom-only file (loads whenever it exists and !isShift, regardless of mtime!)
+        // Helper: load custom-only file (only probed/loaded when useCustomDict is enabled!)
         auto loadCustom = [&](const std::u16string& fileName) -> std::u16string {
-            if (cfg_.dictDir.empty() || fileName.empty()) return u"";
+            if (!cfg_.useCustomDict || cfg_.dictDir.empty() || fileName.empty()) return u"";
             std::u16string p = JoinPath(cfg_.dictDir, fileName);
             uint64_t mt = 0;
             bool exists = FileExistsAndTime(p, mt);
             watchedFiles.emplace_back(p, exists ? mt : 0);
-            if (exists && !cfg_.isShift) {
+            if (exists) {
                 std::u16string ext;
                 if (ReadUtf8FileToUtf16(p, ext)) return ext;
             }
@@ -774,11 +785,18 @@ public:
         const std::u16string rawTwVarRevPhrases = (!cfg_.isAlt && cfg_.isT2S)
             ? loadOfficial(u"TWVariantsRevPhrases.txt", cfg_.builtin.twVariantsRevPhrases, cfg_.builtin.twVariantsRevPhrasesLen)
             : u"";
+        const std::u16string rawTwPhrases = (enableTwPhrases && !cfg_.isT2S)
+            ? loadOfficial(u"TWPhrases.txt", cfg_.builtin.twPhrases, cfg_.builtin.twPhrasesLen)
+            : u"";
+        const std::u16string rawTwPhrasesRev = (enableTwPhrases && cfg_.isT2S)
+            ? loadOfficial(u"TWPhrasesRev.txt", cfg_.builtin.twPhrasesRev, cfg_.builtin.twPhrasesRevLen)
+            : u"";
 
         const std::u16string rawPhraseExp = loadCustom(
             cfg_.isT2S ? u"T2SrawPhraseExpandedData.txt" : u"S2TrawPhraseExpandedData.txt");
         const std::u16string rawException = loadCustom(
             cfg_.isT2S ? u"T2SrawExceptionData.txt" : u"S2TrawExceptionData.txt");
+        effectiveCustomDict = (cfg_.useCustomDict && (!rawPhraseExp.empty() || !rawException.empty()));
 
         if (rawPhrases.empty() && rawChars.empty()) {
             outError = "OpenCC built-in dictionary data is empty.";
@@ -812,11 +830,27 @@ public:
             ParseBaseDict(rawChars, false, baseST);
 
             if (!cfg_.isAlt) {
-                // Stage B: parse T -> TW variants (TWVariantsPhrases + TWVariants)
-                std::unordered_map<char16_t, char16_t> twCharMap;
-                ParseCharMap1to1(rawTwVar, false, twCharMap);
+                // Stage B: parse T -> TW variants (priority: TWPhrases > TWVariantsPhrases > TWVariants)
+                std::unordered_map<char16_t, std::u16string> twCharMap;
                 std::unordered_map<std::u16string, std::u16string> twPhraseMap;
+
+                if (enableTwPhrases && !rawTwPhrases.empty()) {
+                    std::unordered_map<std::u16string, std::u16string> twRegMap;
+                    ParseBaseDict(rawTwPhrases, false, twRegMap);
+                    for (const auto& kv : twRegMap) {
+                        if (kv.first.size() == 1) {
+                            twCharMap[kv.first[0]] = kv.second;
+                        } else if (!kv.first.empty()) {
+                            twPhraseMap.emplace(kv.first, kv.second);
+                        }
+                    }
+                }
                 ParseBaseDict(rawTwVarPhrases, false, twPhraseMap);
+                std::unordered_map<char16_t, char16_t> twVar1to1;
+                ParseCharMap1to1(rawTwVar, false, twVar1to1);
+                for (const auto& kv : twVar1to1) {
+                    twCharMap.emplace(kv.first, std::u16string(1, kv.second));
+                }
 
                 // Build quick lookup for applying T -> TW onto every S -> T target string
                 std::unordered_map<char16_t, std::vector<std::pair<std::u16string, std::u16string>>> twPhraseByFirst;
@@ -850,7 +884,8 @@ public:
                         }
                         if (!matched) {
                             auto cit = twCharMap.find(ch);
-                            out.push_back((cit != twCharMap.end()) ? cit->second : ch);
+                            if (cit != twCharMap.end()) out += cit->second;
+                            else out.push_back(ch);
                             ++i;
                         }
                     }
@@ -867,7 +902,7 @@ public:
                         if (shouldKeep(kv.first, twTarget)) finalDict.emplace(kv.first, std::move(twTarget));
                     }
                 }
-                // Also include standalone T -> TW entries not already in baseST
+                // Also include standalone T -> TW/TWP entries not already in baseST
                 for (const auto& kv : twPhraseMap) {
                     if (finalDict.find(kv.first) == finalDict.end()) {
                         auto ex = exceptionMap.find(kv.first);
@@ -878,8 +913,8 @@ public:
                         }
                     }
                 }
-                // Project TWVariantsPhrases back to Simplified spellings so single-pass S2TW
-                // matches official two-stage s2tw.json (e.g. 扑棱 -> 撲棱, 纯吃茶 -> 純喫茶).
+                // Project (TWPhrases + TWVariantsPhrases) back to Simplified spellings so single-pass
+                // S2TW / S2TWP matches official two-stage pipelines (e.g. U盘 -> 隨身碟, 扑棱 -> 撲棱).
                 if (!twPhraseMap.empty()) {
                     std::unordered_map<char16_t, std::vector<char16_t>> t2sChars;
                     std::unordered_map<char16_t, std::vector<std::pair<std::u16string, std::u16string>>> stPhraseByFirst;
@@ -971,8 +1006,8 @@ public:
                         auto ex = exceptionMap.find(k);
                         if (ex != exceptionMap.end()) {
                             if (ex->second != k) finalDict.emplace(std::move(k), ex->second);
-                        } else if (kv.second != kv.first) {
-                            finalDict.emplace(std::move(k), std::u16string(1, kv.second));
+                        } else if (kv.second != k) {
+                            finalDict.emplace(std::move(k), kv.second);
                         }
                     }
                 }
@@ -1045,24 +1080,27 @@ public:
                 return out;
             };
 
-            // Add base T -> S (applying exceptions)
-            for (const auto& kv : baseTS) {
-                auto ex = exceptionMap.find(kv.first);
-                if (ex != exceptionMap.end()) {
-                    if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
-                } else if (shouldKeep(kv.first, kv.second)) {
-                    finalDict.emplace(kv.first, kv.second);
-                }
-            }
-
+            // Stage 1 (when !isAlt): TWPhrasesRev (if Shift) > TWVariantsRevPhrases
+            // runs BEFORE Stage 2 baseTS (matching official tw2sp.json / tw2s.json!).
+            std::unordered_map<char16_t, char16_t> twRevChar;
             if (!cfg_.isAlt) {
-                // Reverse TWVariants (TW -> T) and compose TW -> T -> S
-                std::unordered_map<char16_t, char16_t> twRevChar;
                 ParseCharMap1to1(rawTwVar, true, twRevChar);
+                if (enableTwPhrases && !rawTwPhrasesRev.empty()) {
+                    std::unordered_map<std::u16string, std::u16string> twRevRegMap;
+                    ParseBaseDict(rawTwPhrasesRev, false, twRevRegMap);
+                    for (const auto& kv : twRevRegMap) {
+                        if (finalDict.find(kv.first) != finalDict.end()) continue;
+                        auto ex = exceptionMap.find(kv.first);
+                        if (ex != exceptionMap.end()) {
+                            if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
+                        } else {
+                            std::u16string sTarget = applyT2S(kv.second);
+                            if (shouldKeep(kv.first, sTarget)) finalDict.emplace(kv.first, std::move(sTarget));
+                        }
+                    }
+                }
                 std::unordered_map<std::u16string, std::u16string> twRevPhrases;
                 ParseBaseDict(rawTwVarRevPhrases, false, twRevPhrases);
-
-                // 1) TWVariantsRevPhrases: twp -> tp -> applyT2S(tp)
                 for (const auto& kv : twRevPhrases) {
                     if (finalDict.find(kv.first) != finalDict.end()) continue;
                     auto ex = exceptionMap.find(kv.first);
@@ -1073,7 +1111,21 @@ public:
                         if (shouldKeep(kv.first, sTarget)) finalDict.emplace(kv.first, std::move(sTarget));
                     }
                 }
-                // 2) TWVariantsRev chars: tw -> t -> S
+            }
+
+            // Stage 2: Add base T -> S (applying exceptions, skipping keys already set by Stage 1)
+            for (const auto& kv : baseTS) {
+                if (finalDict.find(kv.first) != finalDict.end()) continue;
+                auto ex = exceptionMap.find(kv.first);
+                if (ex != exceptionMap.end()) {
+                    if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
+                } else if (shouldKeep(kv.first, kv.second)) {
+                    finalDict.emplace(kv.first, kv.second);
+                }
+            }
+
+            if (!cfg_.isAlt) {
+                // TWVariantsRev chars: tw -> t -> S
                 for (const auto& kv : twRevChar) {
                     std::u16string twKey(1, kv.first);
                     if (finalDict.find(twKey) != finalDict.end()) continue;
@@ -1086,7 +1138,7 @@ public:
                         if (sTarget != twKey) finalDict.emplace(std::move(twKey), std::move(sTarget));
                     }
                 }
-                // 3) Phrase keys in baseTS containing any T char with a TW variant -> also add TW-spelled key!
+                // Phrase keys in baseTS containing any T char with a TW variant -> also add TW-spelled key!
                 std::unordered_map<char16_t, char16_t> twFwdChar;
                 ParseCharMap1to1(rawTwVar, false, twFwdChar);
                 for (const auto& kv : baseTS) {
@@ -1163,6 +1215,18 @@ public:
         // 7. Load official standard cppjieba dictionary + UserDict + HMM (if active)
         if (effectiveJieba) {
             LoadOfficialJieba(rawJieba, rawUserDict, rawHmm);
+            // Ensure ASCII-prefixed multi-char OpenCC phrases (e.g. B超, U盘, SQL注入, A肝, BMW集團)
+            // are preserved as single tokens by Jieba DP instead of split across ASCII boundaries.
+            for (const auto& kv : finalDict) {
+                if (kv.first.size() < 2 || kv.first[0] >= FAST_SKIP_LIMIT) continue;
+                TrieNode* node = rootNodes_[kv.first[0]];
+                for (size_t i = 1; node && i < kv.first.size(); ++i) {
+                    node = node->FindChild(kv.first[i]);
+                }
+                if (!node || !node->isJiebaWord) {
+                    AddJiebaWord(kv.first.data(), kv.first.size(), jiebaMinWeight_);
+                }
+            }
         }
 
         return true;

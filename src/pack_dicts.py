@@ -17,6 +17,8 @@ DICTS = [
     "TWVariants.txt",
     "TWVariantsPhrases.txt",
     "TWVariantsRevPhrases.txt",
+    "TWPhrases.txt",
+    "TWPhrasesRev.txt",
 ]
 
 

@@ -16,25 +16,29 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #define IDR_DICT_TW_VAR_PHRASES     304
 #define IDR_DICT_TW_VAR_REV_PHRASES 305
 #define IDR_DICT_ST_REGIONAL        306
+#define IDR_DICT_TW_PHRASES         307
+#define IDR_DICT_TW_PHRASES_REV     308
 
 #define IDD_PROPERTIES              401
 #define IDC_LBL_USAGE_GUIDE         1001
 #define IDC_CHK_CAPS_ENABLES_EXT    1002
 #define IDC_CHK_NORMALIZE_COMPAT    1003
+#define IDC_CHK_USE_CUSTOM_DICT     1004
 
 #ifdef OPENCC_MODE_T2S
 
 // Properties Dialog (localized at runtime in PropertiesDlgProc)
-IDD_PROPERTIES DIALOGEX 0, 0, 366, 288
+IDD_PROPERTIES DIALOGEX 0, 0, 366, 308
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "OpenCC T2S - Properties"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "", IDC_LBL_USAGE_GUIDE, 12, 10, 342, 196
-    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 12, 210, 342, 16
-    AUTOCHECKBOX    "", IDC_CHK_CAPS_ENABLES_EXT, 12, 230, 342, 26, BS_MULTILINE | BS_TOP
-    DEFPUSHBUTTON   "OK", IDOK, 244, 262, 52, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 302, 262, 52, 16
+    LTEXT           "", IDC_LBL_USAGE_GUIDE, 12, 10, 342, 200
+    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 12, 214, 342, 16
+    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 12, 232, 342, 16
+    AUTOCHECKBOX    "", IDC_CHK_CAPS_ENABLES_EXT, 12, 250, 342, 26, BS_MULTILINE | BS_TOP
+    DEFPUSHBUTTON   "OK", IDOK, 244, 282, 52, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 302, 282, 52, 16
 END
 
 IDB_ICON_16 BITMAP "icon_t2s_16.bmp"
@@ -44,18 +48,19 @@ IDR_DICT_PHRASES            RCDATA "gen_dicts/TSPhrases.zdict"
 IDR_DICT_CHARS              RCDATA "gen_dicts/TSCharacters.zdict"
 IDR_DICT_TW_VAR             RCDATA "gen_dicts/TWVariants.zdict"
 IDR_DICT_TW_VAR_REV_PHRASES RCDATA "gen_dicts/TWVariantsRevPhrases.zdict"
+IDR_DICT_TW_PHRASES_REV     RCDATA "gen_dicts/TWPhrasesRev.zdict"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
     IDS_STATUS_MESSAGE  "OpenCC Traditional (TW) to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "0.0.5.1"
+    IDS_PLUGIN_VERSION  "0.0.6.0"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,5,1
- PRODUCTVERSION 0,0,5,1
+ FILEVERSION 0,0,6,0
+ PRODUCTVERSION 0,0,6,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -68,12 +73,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional TW to Simplified)\0"
-            VALUE "FileVersion", "0.0.5.1\0"
+            VALUE "FileVersion", "0.0.6.0\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.5.1\0"
+            VALUE "ProductVersion", "0.0.6.0\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -84,16 +89,17 @@ END
 
 #else
 
-// Properties Dialog (Usage Guide + CJK Compat toggle for S2T)
-IDD_PROPERTIES DIALOGEX 0, 0, 366, 254
+// Properties Dialog (Usage Guide + CJK Compat + Custom Dict toggles for S2T)
+IDD_PROPERTIES DIALOGEX 0, 0, 366, 276
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "OpenCC S2T - Properties"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT           "", IDC_LBL_USAGE_GUIDE, 12, 10, 342, 190
-    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 12, 206, 342, 16
-    DEFPUSHBUTTON   "OK", IDOK, 244, 228, 52, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 302, 228, 52, 16
+    LTEXT           "", IDC_LBL_USAGE_GUIDE, 12, 10, 342, 196
+    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 12, 210, 342, 16
+    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 12, 228, 342, 16
+    DEFPUSHBUTTON   "OK", IDOK, 244, 250, 52, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 302, 250, 52, 16
 END
 
 IDB_ICON_16 BITMAP "icon_s2t_16.bmp"
@@ -104,18 +110,19 @@ IDR_DICT_ST_REGIONAL    RCDATA "gen_dicts/STPhrases_GeneratedFromRegionalPhrases
 IDR_DICT_CHARS          RCDATA "gen_dicts/STCharacters.zdict"
 IDR_DICT_TW_VAR         RCDATA "gen_dicts/TWVariants.zdict"
 IDR_DICT_TW_VAR_PHRASES RCDATA "gen_dicts/TWVariantsPhrases.zdict"
+IDR_DICT_TW_PHRASES     RCDATA "gen_dicts/TWPhrases.zdict"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
     IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional (TW)"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "0.0.5.1"
+    IDS_PLUGIN_VERSION  "0.0.6.0"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,5,1
- PRODUCTVERSION 0,0,5,1
+ FILEVERSION 0,0,6,0
+ PRODUCTVERSION 0,0,6,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -128,12 +135,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional TW)\0"
-            VALUE "FileVersion", "0.0.5.1\0"
+            VALUE "FileVersion", "0.0.6.0\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.5.1\0"
+            VALUE "ProductVersion", "0.0.6.0\0"
         END
     END
     BLOCK "VarFileInfo"
