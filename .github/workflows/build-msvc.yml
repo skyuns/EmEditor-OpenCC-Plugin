@@ -2,11 +2,6 @@ name: Build EmEditor-OpenCC-Plugin (MSVC x64)
 
 on:
   workflow_dispatch:
-  push:
-    paths:
-      - 'src/**'
-      - 'dict_builtin/**'
-      - '.github/workflows/build-msvc.yml'
 
 jobs:
   build-msvc-x64:
