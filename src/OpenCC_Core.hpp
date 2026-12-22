@@ -613,6 +613,7 @@ struct EngineConfig {
     bool twPhrases = false;       // Shift (when !isAlt): enable regional vocabulary (S2TWP / TW2SP)
     bool useCustomDict = false;   // Properties checkbox (default false): load custom phrase/exception files
     bool wantJieba = false;       // Ctrl: enable Jieba if dictionary/dict.txt.big or jieba.dict.utf8 exists
+    bool preferBigJieba = false;  // T2S Properties checkbox (default false = jieba.dict.utf8 first; true = dict.txt.big first)
     bool charactersExt = false;   // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
     bool normalizeCompat = true;  // CJK Compatibility Ideographs normalization (official default: true)
     int threadCount = 4;
@@ -626,6 +627,7 @@ struct EngineConfig {
                ((twPhrases && !isAlt) ? "|P1" : "|P0") +
                (useCustomDict ? "|U1" : "|U0") +
                (wantJieba ? "|J1" : "|J0") +
+               (preferBigJieba ? "|B1" : "|B0") +
                (charactersExt ? "|E1" : "|E0") +
                (normalizeCompat ? "|C1" : "|C0") +
                "|" + Utf16ToUtf8(dictDir.data(), dictDir.size());
@@ -667,6 +669,7 @@ struct ConvertResult {
 class CompiledEngine {
 public:
     bool effectiveJieba = false;
+    bool usedBigJieba = false;
     bool effectiveTwVariants = false;
     bool effectiveTwPhrases = false;
     bool effectiveCustomDict = false;
@@ -1173,6 +1176,7 @@ public:
         // 4. Check external Jieba dictionary availability (NEVER bundled in DLL!)
         std::u16string rawJieba, rawUserDict, rawHmm;
         effectiveJieba = false;
+        usedBigJieba = false;
         if (cfg_.wantJieba && !cfg_.dictDir.empty()) {
             std::u16string pBig = JoinPath(cfg_.dictDir, u"dict.txt.big");
             std::u16string pSmall = JoinPath(cfg_.dictDir, u"jieba.dict.utf8");
@@ -1183,13 +1187,17 @@ public:
             watchedFiles.emplace_back(pSmall, hasSmall ? mtSmall : 0);
 
             std::u16string chosenPath;
-            if (cfg_.isT2S) {
-                chosenPath = hasBig ? pBig : (hasSmall ? pSmall : u"");
+            bool choseBig = false;
+            if (cfg_.isT2S && cfg_.preferBigJieba) {
+                if (hasBig) { chosenPath = pBig; choseBig = true; }
+                else if (hasSmall) { chosenPath = pSmall; choseBig = false; }
             } else {
-                chosenPath = hasSmall ? pSmall : (hasBig ? pBig : u"");
+                if (hasSmall) { chosenPath = pSmall; choseBig = false; }
+                else if (hasBig) { chosenPath = pBig; choseBig = true; }
             }
             if (!chosenPath.empty() && ReadUtf8FileToUtf16(chosenPath, rawJieba) && !rawJieba.empty()) {
                 effectiveJieba = true;
+                usedBigJieba = choseBig;
                 std::u16string pUser = JoinPath(cfg_.dictDir, u"user.dict.utf8");
                 std::u16string pHmm = JoinPath(cfg_.dictDir, u"hmm_model.utf8");
                 uint64_t mtU = 0, mtH = 0;

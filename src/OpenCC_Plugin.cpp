@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.1
+// Version: 0.0.6.2
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -9,8 +9,8 @@
 //
 // Modifier Keys (captured immediately on click):
 //   - Normal click : Execute TW2S / S2TW (built-in + newer dictionary/*.txt)
-//   - Ctrl + click : Enable official standard cppjieba (if dictionary/dict.txt.big
-//                    or jieba.dict.utf8 is present; otherwise runs normal FMM)
+//   - Ctrl + click : Enable official standard cppjieba (if dictionary/jieba.dict.utf8
+//                    or dict.txt.big is present; otherwise runs normal FMM)
 //   - Alt  + click : Skip TWVariants & regional phrases (pure T2S / S2T; priority over Shift)
 //   - Shift+ click : Enable regional vocabulary (TW2SP / S2TWP via TWPhrasesRev / TWPhrases)
 //   - Caps Lock    : (T2S only) Toggle tofu-risk extended chars (TSCharactersExt);
@@ -48,12 +48,13 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.1";
-static constexpr const char*    kPluginVersionA = "0.0.6.1";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.6.2";
+static constexpr const char*    kPluginVersionA = "0.0.6.2";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
 #ifdef OPENCC_MODE_T2S
-static constexpr const wchar_t* kRegValueCapsEnablesExt = L"CapsLockEnablesExt";
+static constexpr const wchar_t* kRegValuePreferBigJieba  = L"PreferBigJieba";
+static constexpr const wchar_t* kRegValueCapsEnablesExt  = L"CapsLockEnablesExt";
 #endif
 
 #include <windows.h>
@@ -106,6 +107,7 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDC_CHK_CAPS_ENABLES_EXT    1002
 #define IDC_CHK_NORMALIZE_COMPAT    1003
 #define IDC_CHK_USE_CUSTOM_DICT     1004
+#define IDC_CHK_PREFER_BIG_JIEBA    1005
 #define IDC_GRP_USAGE               1010
 #define IDC_LV_SHORTCUTS            1011
 #define IDC_GRP_OPTIONS             1012
@@ -121,6 +123,7 @@ std::atomic<HWND> g_hwndEmEditor{ nullptr };
 std::atomic<int>  g_normalizeCompatCache{ -1 }; // -1=unloaded, 0=skip compat, 1=normalize (default)
 std::atomic<int>  g_useCustomDictCache{ -1 };   // -1=unloaded, 0=OFF (default), 1=load custom dicts
 #ifdef OPENCC_MODE_T2S
+std::atomic<int>  g_preferBigJiebaCache{ -1 };  // -1=unloaded, 0=jieba.dict.utf8 first (default), 1=dict.txt.big first
 std::atomic<int>  g_capsEnablesExtCache{ -1 };  // -1=unloaded, 0=inverted, 1=CapsLock ON enables Ext (default)
 #endif
 
@@ -264,6 +267,14 @@ inline void SaveUseCustomDictPref(HWND hwndHint, bool enabled) {
 }
 
 #ifdef OPENCC_MODE_T2S
+inline bool LoadPreferBigJiebaPref(HWND hwndHint) {
+    return LoadBoolPref(hwndHint, kRegValuePreferBigJieba, false, g_preferBigJiebaCache);
+}
+
+inline void SavePreferBigJiebaPref(HWND hwndHint, bool enabled) {
+    SaveBoolPref(hwndHint, kRegValuePreferBigJieba, enabled, g_preferBigJiebaCache);
+}
+
 inline bool LoadCapsEnablesExtPref(HWND hwndHint) {
     return LoadBoolPref(hwndHint, kRegValueCapsEnablesExt, true, g_capsEnablesExtCache);
 }
@@ -296,6 +307,7 @@ struct PropsDlgCtx {
     UINT langId;
     bool normalizeCompat;
     bool useCustomDict;
+    bool preferBigJieba;
     bool capsEnablesExt;
 };
 
@@ -304,7 +316,7 @@ void PopulateTwoColListView(HWND hLv,
                             const wchar_t* col0Title,
                             const wchar_t* col1Title,
                             int col0Pct,
-                            bool reserveVScroll,
+                            bool /*reserveVScroll*/,
                             const std::vector<std::pair<const wchar_t*, const wchar_t*>>& rows) {
     if (!hLv || !IsWindow(hLv)) return;
 
@@ -314,8 +326,7 @@ void PopulateTwoColListView(HWND hLv,
 
     RECT rc = {};
     GetClientRect(hLv, &rc);
-    int availW = std::max<int>(100, static_cast<int>(rc.right - rc.left) -
-                                    (reserveVScroll ? GetSystemMetrics(SM_CXVSCROLL) : 0) - 2);
+    int availW = std::max<int>(100, static_cast<int>(rc.right - rc.left) - 2);
     int w0 = (availW * col0Pct) / 100;
     int w1 = std::max<int>(60, availW - w0);
 
@@ -345,6 +356,14 @@ void PopulateTwoColListView(HWND hLv,
             SendMessageW(hLv, LVM_SETITEMTEXTW, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(&sub));
         }
     }
+
+    // Re-query client rect after inserting all rows (excludes vertical scrollbar if one appeared)
+    GetClientRect(hLv, &rc);
+    availW = std::max<int>(100, static_cast<int>(rc.right - rc.left) - 2);
+    w0 = (availW * col0Pct) / 100;
+    w1 = std::max<int>(60, availW - w0);
+    SendMessageW(hLv, LVM_SETCOLUMNWIDTH, 0, static_cast<LPARAM>(w0));
+    SendMessageW(hLv, LVM_SETCOLUMNWIDTH, 1, static_cast<LPARAM>(w1));
 
     if (hwndEditor && IsWindow(hwndEditor)) {
         Editor_Info(hwndEditor, EI_INIT_LISTVIEW, reinterpret_cast<LPARAM>(hLv));
@@ -381,7 +400,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.1");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.2");
 
             SetDlgItemTextW(hDlg, IDC_CHK_NORMALIZE_COMPAT, PickLang(
                 lid,
@@ -400,6 +419,14 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT, ctx->useCustomDict ? BST_CHECKED : BST_UNCHECKED);
 
 #ifdef OPENCC_MODE_T2S
+            SetDlgItemTextW(hDlg, IDC_CHK_PREFER_BIG_JIEBA, PickLang(
+                lid,
+                L"Prefer dict.txt.big for Jieba (default OFF, official jieba.dict.utf8 first)",
+                L"優先載入 dict.txt.big 繁簡通用結巴詞典（預設關閉，對齊官方 jieba.dict.utf8）",
+                L"优先加载 dict.txt.big 繁简通用结巴词典（默认关闭，对齐官方 jieba.dict.utf8）"
+            ));
+            CheckDlgButton(hDlg, IDC_CHK_PREFER_BIG_JIEBA, ctx->preferBigJieba ? BST_CHECKED : BST_UNCHECKED);
+
             SetDlgItemTextW(hDlg, IDC_CHK_CAPS_ENABLES_EXT, PickLang(
                 lid,
                 L"Caps Lock ON enables extended characters (TSCharactersExt).\nUncheck to invert (ON by default; Caps Lock ON disables).",
@@ -475,7 +502,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 ctx->hwndEditor,
                 PickLang(lid, L"Shortcut", L"按鍵組合", L"按键组合"),
                 PickLang(lid, L"Description", L"描述", L"描述"),
-                24,
+                22,
                 false,
                 shortcutRows
             );
@@ -493,7 +520,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"CJK_Compatibility_Ideographs.txt", L"[官方覆寫] CJK 相容漢字正規化（存在即覆寫）" },
                         { L"T2SrawPhraseExpandedData.txt",     L"[客製・區塊 B] 優先覆寫官方主詞庫（需勾選客製）" },
                         { L"T2SrawExceptionData.txt",          L"[客製・區塊 E] 最高優先鎖定最終輸出（需勾選客製）" },
-                        { L"dict.txt.big / hmm / user.dict",   L"[結巴詞庫] 不內建；T2S 優先讀 dict.txt.big" }
+                        { L"jieba.dict.utf8",                  L"[結巴詞庫] 結巴詞典 (預設載入，缺則用 dict.txt.big)" },
+                        { L"hmm_model.utf8",                   L"[結巴詞庫] 未登錄詞 HMM 隱馬可夫模型" },
+                        { L"user.dict.utf8",                   L"[結巴詞庫] 使用者自訂分詞詞典" },
+                        { L"dict.txt.big",                     L"[結巴詞庫] 繁簡通用結巴詞典 (建議 T2S 優先載入)" }
                     };
                 } else {
                     dictRows = {
@@ -506,7 +536,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆寫] CJK 相容漢字正規化（存在即覆寫）" },
                         { L"S2TrawPhraseExpandedData.txt",               L"[客製・區塊 B] 優先覆寫官方主詞庫（需勾選客製）" },
                         { L"S2TrawExceptionData.txt",                    L"[客製・區塊 E] 最高優先鎖定最終輸出（需勾選客製）" },
-                        { L"jieba.dict.utf8 / hmm / user.dict",          L"[結巴詞庫] 不內建；S2T 優先讀 jieba.dict.utf8" }
+                        { L"jieba.dict.utf8",                            L"[結巴詞庫] 結巴詞典 (預設載入，缺則用 dict.txt.big)" },
+                        { L"hmm_model.utf8",                             L"[結巴詞庫] 未登錄詞 HMM 隱馬可夫模型" },
+                        { L"user.dict.utf8",                             L"[結巴詞庫] 使用者自訂分詞詞典" },
+                        { L"dict.txt.big",                               L"[結巴詞庫] 繁簡通用結巴詞典" }
                     };
                 }
             } else if (lid == 2052 || lid == 4100) {
@@ -520,7 +553,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"CJK_Compatibility_Ideographs.txt", L"[官方覆盖] CJK 兼容汉字归一化（存在即覆盖）" },
                         { L"T2SrawPhraseExpandedData.txt",     L"[定制・区块 B] 优先覆盖官方主词库（需勾选定制）" },
                         { L"T2SrawExceptionData.txt",          L"[定制・区块 E] 最高优先锁定最终输出（需勾选定制）" },
-                        { L"dict.txt.big / hmm / user.dict",   L"[结巴词库] 不内置；T2S 优先读 dict.txt.big" }
+                        { L"jieba.dict.utf8",                  L"[结巴词库] 结巴词典 (默认加载，缺则用 dict.txt.big)" },
+                        { L"hmm_model.utf8",                   L"[结巴词库] 未登录词 HMM 隐马尔可夫模型" },
+                        { L"user.dict.utf8",                   L"[结巴词库] 用户自定义分词词典" },
+                        { L"dict.txt.big",                     L"[结巴词库] 繁简通用结巴词典 (建议 T2S 优先加载)" }
                     };
                 } else {
                     dictRows = {
@@ -533,7 +569,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆盖] CJK 兼容汉字归一化（存在即覆盖）" },
                         { L"S2TrawPhraseExpandedData.txt",               L"[定制・区块 B] 优先覆盖官方主词库（需勾选定制）" },
                         { L"S2TrawExceptionData.txt",                    L"[定制・区块 E] 最高优先锁定最终输出（需勾选定制）" },
-                        { L"jieba.dict.utf8 / hmm / user.dict",          L"[结巴词库] 不内置；S2T 优先读 jieba.dict.utf8" }
+                        { L"jieba.dict.utf8",                            L"[结巴词库] 结巴词典 (默认加载，缺则用 dict.txt.big)" },
+                        { L"hmm_model.utf8",                             L"[结巴词库] 未登录词 HMM 隐马尔可夫模型" },
+                        { L"user.dict.utf8",                             L"[结巴词库] 用户自定义分词词典" },
+                        { L"dict.txt.big",                               L"[结巴词库] 繁简通用结巴词典" }
                     };
                 }
             } else {
@@ -547,7 +586,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"CJK_Compatibility_Ideographs.txt", L"[Official] CJK compat table (always overrides)" },
                         { L"T2SrawPhraseExpandedData.txt",     L"[Custom・Block B] Overrides base dicts (opt-in)" },
                         { L"T2SrawExceptionData.txt",          L"[Custom・Block E] Locks final output (opt-in)" },
-                        { L"dict.txt.big / hmm / user.dict",   L"[Jieba] Not bundled; T2S prefers dict.txt.big" }
+                        { L"jieba.dict.utf8",                  L"[Jieba] Standard dict (default; falls back to dict.txt.big)" },
+                        { L"hmm_model.utf8",                   L"[Jieba] OOV HMM (Hidden Markov Model)" },
+                        { L"user.dict.utf8",                   L"[Jieba] User custom segmentation dict" },
+                        { L"dict.txt.big",                     L"[Jieba] Trad/Simp big dict (recommended for T2S)" }
                     };
                 } else {
                     dictRows = {
@@ -560,7 +602,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"CJK_Compatibility_Ideographs.txt",           L"[Official] CJK compat table (always overrides)" },
                         { L"S2TrawPhraseExpandedData.txt",               L"[Custom・Block B] Overrides base dicts (opt-in)" },
                         { L"S2TrawExceptionData.txt",                    L"[Custom・Block E] Locks final output (opt-in)" },
-                        { L"jieba.dict.utf8 / hmm / user.dict",          L"[Jieba] Not bundled; S2T prefers jieba.dict.utf8" }
+                        { L"jieba.dict.utf8",                            L"[Jieba] Standard dict (default; falls back to dict.txt.big)" },
+                        { L"hmm_model.utf8",                             L"[Jieba] OOV HMM (Hidden Markov Model)" },
+                        { L"user.dict.utf8",                             L"[Jieba] User custom segmentation dict" },
+                        { L"dict.txt.big",                               L"[Jieba] Trad/Simp big dict (fallback)" }
                     };
                 }
             }
@@ -569,7 +614,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 ctx->hwndEditor,
                 PickLang(lid, L"File Name (dictionary\\)", L"檔案名稱 (dictionary\\)", L"文件名 (dictionary\\)"),
                 PickLang(lid, L"Purpose & Activation", L"用途與生效條件", L"用途与生效条件"),
-                44,
+                kIsT2S ? 37 : 43,
                 true,
                 dictRows
             );
@@ -596,6 +641,8 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 ctx->useCustomDict = (IsDlgButtonChecked(hDlg, IDC_CHK_USE_CUSTOM_DICT) == BST_CHECKED);
                 SaveUseCustomDictPref(ctx->hwndEditor, ctx->useCustomDict);
 #ifdef OPENCC_MODE_T2S
+                ctx->preferBigJieba = (IsDlgButtonChecked(hDlg, IDC_CHK_PREFER_BIG_JIEBA) == BST_CHECKED);
+                SavePreferBigJiebaPref(ctx->hwndEditor, ctx->preferBigJieba);
                 ctx->capsEnablesExt = (IsDlgButtonChecked(hDlg, IDC_CHK_CAPS_ENABLES_EXT) == BST_CHECKED);
                 SaveCapsEnablesExtPref(ctx->hwndEditor, ctx->capsEnablesExt);
 #endif
@@ -866,10 +913,12 @@ void RunPluginConversion(HWND hwndView) {
         cfg.wantJieba = isCtrl;
         cfg.normalizeCompat = LoadNormalizeCompatPref(hwndView);
 #ifdef OPENCC_MODE_T2S
+        cfg.preferBigJieba = LoadPreferBigJiebaPref(hwndView);
         const bool capsEnablesExt = LoadCapsEnablesExtPref(hwndView);
         cfg.charactersExt = capsEnablesExt ? isCapsLockOn : !isCapsLockOn;
 #else
         (void)isCapsLockOn;
+        cfg.preferBigJieba = false;
         cfg.charactersExt = false;
 #endif
         cfg.threadCount = threadCount;
@@ -1573,8 +1622,8 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
                            kIsT2S ? L"OpenCC 繁(台)轉簡 (T2S)" : L"OpenCC 簡轉繁(台) (S2T)");
     case EP_GET_STATUS_MESSAGE:
         return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
-                           kIsT2S ? L"OpenCC Plugin: Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: Standard, CapsLock: Ext)"
-                                  : L"OpenCC Plugin: Simplified to Traditional (TW) (Ctrl: Jieba, Alt: skip TW, Shift: Standard)");
+                           kIsT2S ? L"OpenCC Plugin: Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: TW2SP, CapsLock: Ext)"
+                                  : L"OpenCC Plugin: Simplified to Traditional (TW) (Ctrl: Jieba, Alt: skip TW, Shift: S2TWP)");
     case EP_GET_BITMAP:
         return (wParam & BITMAP_LARGE) ? IDB_ICON_24 : IDB_ICON_16;
     case EP_GET_MASK:
@@ -1596,8 +1645,10 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
         ctx.normalizeCompat = LoadNormalizeCompatPref(ctx.hwndEditor);
         ctx.useCustomDict = LoadUseCustomDictPref(ctx.hwndEditor);
 #ifdef OPENCC_MODE_T2S
+        ctx.preferBigJieba = LoadPreferBigJiebaPref(ctx.hwndEditor);
         ctx.capsEnablesExt = LoadCapsEnablesExtPref(ctx.hwndEditor);
 #else
+        ctx.preferBigJieba = false;
         ctx.capsEnablesExt = false;
 #endif
         DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PROPERTIES), hwnd,
