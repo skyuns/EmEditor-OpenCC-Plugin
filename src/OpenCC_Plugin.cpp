@@ -1,14 +1,14 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.3.0
+// Version: 0.0.4.0
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
 //   -DOPENCC_MODE_S2T  -> builds OpenCC_S2T.dll (Simplified -> Traditional TW)
 //
 // Modifier Keys (captured immediately on click):
-//   - Normal click : Single-pass TW2S / S2TW (built-in + newer dictionary/*.txt + custom)
+//   - Normal click : Execute TW2S / S2TW (built-in + newer dictionary/*.txt + custom)
 //   - Ctrl + click : Enable official standard cppjieba (if dictionary/dict.txt.big
 //                    or jieba.dict.utf8 is present; otherwise runs normal FMM)
 //   - Alt  + click : Skip TWVariants (pure T2S / S2T)
@@ -21,7 +21,7 @@
 //   - Multi-selection (Ctrl, SEL_TYPE_MULTI)
 //   - Vertical / Box selection (Alt, SEL_TYPE_BOX)
 //   - Filter mode (visible lines only)
-//   - CSV mode & CSV cell selection (+ Command 3967 x2 + LEFT/RIGHT cell-bar refresh)
+//   - CSV mode & CSV cell selection (+ Command 3967 x2 cell-bar refresh)
 // ============================================================================
 
 #define WIN32_LEAN_AND_MEAN
@@ -48,8 +48,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.3.0";
-static constexpr const char*    kPluginVersionA = "0.0.3.0";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.4.0";
+static constexpr const char*    kPluginVersionA = "0.0.4.0";
 #ifdef OPENCC_MODE_T2S
 static constexpr const wchar_t* kRegValueCapsEnablesExt = L"CapsLockEnablesExt";
 #endif
@@ -272,82 +272,136 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             SetWindowTextW(hDlg, title);
 
             const wchar_t* guideTC = kIsT2S
-                ? L"OpenCC Plugin v0.0.3.0 — 操作方式（點擊工具列按鈕）\r\n"
-                  L"─────────────────────────────────────────\r\n"
-                  L"• 直接點擊：單趟 TW2S（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
-                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                ? L"OpenCC Plugin v0.0.4.0 — 操作方式（點擊工具列按鈕）\r\n"
+                  L"───────────────────────────────────────────────────\r\n"
+                  L"• 直接點擊：執行 TW2S 繁簡轉換（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
+                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）\r\n"
                   L"• Alt + 點擊：略過台灣字形修正（純 T2S）\r\n"
                   L"• Shift + 點擊：僅使用標準 OpenCC 詞庫（略過客製擴充與例外檔）\r\n"
                   L"• Caps Lock：切換擴充字轉換（TSCharactersExt；預設對齊官方關閉）\r\n"
                   L"\r\n"
-                  L"外部詞庫資料夾（與 DLL 同目錄下的 dictionary\\）：\r\n"
-                  L"• 官方覆寫（新於 DLL 時生效）：TSPhrases.txt / TSCharacters.txt /\r\n"
-                  L"  TWVariants.txt / TWVariantsRevPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
-                  L"• 客製擴充：T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt"
-                : L"OpenCC Plugin v0.0.3.0 — 操作方式（點擊工具列按鈕）\r\n"
-                  L"─────────────────────────────────────────\r\n"
-                  L"• 直接點擊：單趟 S2TW（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
-                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                  L"外部詞庫資料夾（皆選配，請放於與 DLL 同目錄下的 dictionary\\）：\r\n"
+                  L"▸ 官方覆寫（檔案修改時間新於 DLL 時生效）\r\n"
+                  L"  • TSPhrases.txt：繁轉簡短語詞庫\r\n"
+                  L"  • TSCharacters.txt：繁轉簡單字詞庫（含 @tofu-risk 擴充候選）\r\n"
+                  L"  • TWVariants.txt / TWVariantsRevPhrases.txt：台灣異體字／反轉詞\r\n"
+                  L"  • CJK_Compatibility_Ideographs.txt：相容漢字正規化（存在即覆寫）\r\n"
+                  L"▸ 客製化詞庫（存在且未按 Shift 時生效）\r\n"
+                  L"  • T2SrawPhraseExpandedData.txt：自訂擴充短語\r\n"
+                  L"  • T2SrawExceptionData.txt：最高優先例外覆寫\r\n"
+                  L"▸ 結巴分詞詞庫（不包進 DLL，需自行放入 dictionary\\）\r\n"
+                  L"  • dict.txt.big：繁簡通用主詞庫（T2S 優先載入；缺則用 jieba.dict.utf8）\r\n"
+                  L"  • hmm_model.utf8：未登錄詞 HMM 隱馬可夫模型\r\n"
+                  L"  • user.dict.utf8：使用者自訂分詞詞典（永不過濾）"
+                : L"OpenCC Plugin v0.0.4.0 — 操作方式（點擊工具列按鈕）\r\n"
+                  L"───────────────────────────────────────────────────\r\n"
+                  L"• 直接點擊：執行 S2TW 繁簡轉換（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
+                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）\r\n"
                   L"• Alt + 點擊：略過台灣字形修正（純 S2T）\r\n"
                   L"• Shift + 點擊：僅使用標準 OpenCC 詞庫（略過客製擴充與例外檔）\r\n"
                   L"\r\n"
-                  L"外部詞庫資料夾（與 DLL 同目錄下的 dictionary\\）：\r\n"
-                  L"• 官方覆寫（新於 DLL 時生效）：STPhrases.txt / STCharacters.txt /\r\n"
-                  L"  STPhrases_GeneratedFromRegionalPhrases.txt / TWVariants.txt /\r\n"
-                  L"  TWVariantsPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
-                  L"• 客製擴充：S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt";
+                  L"外部詞庫資料夾（皆選配，請放於與 DLL 同目錄下的 dictionary\\）：\r\n"
+                  L"▸ 官方覆寫（檔案修改時間新於 DLL 時生效）\r\n"
+                  L"  • STPhrases.txt：簡轉繁主短語詞庫\r\n"
+                  L"  • STPhrases_GeneratedFromRegionalPhrases.txt：區域詞衍生防護短語\r\n"
+                  L"  • STCharacters.txt：簡轉繁單字詞庫\r\n"
+                  L"  • TWVariants.txt / TWVariantsPhrases.txt：台灣標準字形／防護短語\r\n"
+                  L"  • CJK_Compatibility_Ideographs.txt：相容漢字正規化（存在即覆寫）\r\n"
+                  L"▸ 客製化詞庫（存在且未按 Shift 時生效）\r\n"
+                  L"  • S2TrawPhraseExpandedData.txt：自訂擴充短語\r\n"
+                  L"  • S2TrawExceptionData.txt：最高優先例外覆寫\r\n"
+                  L"▸ 結巴分詞詞庫（不包進 DLL，需自行放入 dictionary\\）\r\n"
+                  L"  • jieba.dict.utf8：簡體主詞庫（S2T 優先載入；缺則用 dict.txt.big）\r\n"
+                  L"  • hmm_model.utf8：未登錄詞 HMM 隱馬可夫模型\r\n"
+                  L"  • user.dict.utf8：使用者自訂分詞詞典（永不過濾）";
 
             const wchar_t* guideSC = kIsT2S
-                ? L"OpenCC Plugin v0.0.3.0 — 操作方式（点击工具栏按钮）\r\n"
-                  L"─────────────────────────────────────────\r\n"
-                  L"• 直接点击：单趟 TW2S（内置基准 + 较新官方覆盖 + 定制档）\r\n"
-                  L"• Ctrl + 点击：启用官方标准结巴分词（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                ? L"OpenCC Plugin v0.0.4.0 — 操作方式（点击工具栏按钮）\r\n"
+                  L"───────────────────────────────────────────────────\r\n"
+                  L"• 直接点击：执行 TW2S 繁简转换（内置基准 + 较新官方覆盖 + 定制档）\r\n"
+                  L"• Ctrl + 点击：启用官方标准结巴分词（需于 dictionary\\ 放置词库）\r\n"
                   L"• Alt + 点击：略过台湾字形修正（纯 T2S）\r\n"
                   L"• Shift + 点击：仅使用标准 OpenCC 词库（略过定制扩充与例外档）\r\n"
                   L"• Caps Lock：切换扩展字转换（TSCharactersExt；默认对齐官方关闭）\r\n"
                   L"\r\n"
-                  L"外部词库文件夹（与 DLL 同目录下的 dictionary\\）：\r\n"
-                  L"• 官方覆盖（新于 DLL 时生效）：TSPhrases.txt / TSCharacters.txt /\r\n"
-                  L"  TWVariants.txt / TWVariantsRevPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
-                  L"• 定制扩充：T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt"
-                : L"OpenCC Plugin v0.0.3.0 — 操作方式（点击工具栏按钮）\r\n"
-                  L"─────────────────────────────────────────\r\n"
-                  L"• 直接点击：单趟 S2TW（内置基准 + 较新官方覆盖 + 定制档）\r\n"
-                  L"• Ctrl + 点击：启用官方标准结巴分词（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                  L"外部词库文件夹（皆选配，请放于与 DLL 同目录下的 dictionary\\）：\r\n"
+                  L"▸ 官方覆盖（文件修改时间新于 DLL 时生效）\r\n"
+                  L"  • TSPhrases.txt：繁转简短语词库\r\n"
+                  L"  • TSCharacters.txt：繁转简单字词库（含 @tofu-risk 扩展候选）\r\n"
+                  L"  • TWVariants.txt / TWVariantsRevPhrases.txt：台湾异体字／反转词\r\n"
+                  L"  • CJK_Compatibility_Ideographs.txt：兼容汉字归一化（存在即覆盖）\r\n"
+                  L"▸ 定制化词库（存在且未按 Shift 时生效）\r\n"
+                  L"  • T2SrawPhraseExpandedData.txt：自定义扩充短语\r\n"
+                  L"  • T2SrawExceptionData.txt：最高优先例外覆盖\r\n"
+                  L"▸ 结巴分词词库（不包进 DLL，需自行放入 dictionary\\）\r\n"
+                  L"  • dict.txt.big：繁简通用主词库（T2S 优先载入；缺则用 jieba.dict.utf8）\r\n"
+                  L"  • hmm_model.utf8：未登录词 HMM 隐马尔可夫模型\r\n"
+                  L"  • user.dict.utf8：用户自定义分词词典（永不过滤）"
+                : L"OpenCC Plugin v0.0.4.0 — 操作方式（点击工具栏按钮）\r\n"
+                  L"───────────────────────────────────────────────────\r\n"
+                  L"• 直接点击：执行 S2TW 繁简转换（内置基准 + 较新官方覆盖 + 定制档）\r\n"
+                  L"• Ctrl + 点击：启用官方标准结巴分词（需于 dictionary\\ 放置词库）\r\n"
                   L"• Alt + 点击：略过台湾字形修正（纯 S2T）\r\n"
                   L"• Shift + 点击：仅使用标准 OpenCC 词库（略过定制扩充与例外档）\r\n"
                   L"\r\n"
-                  L"外部词库文件夹（与 DLL 同目录下的 dictionary\\）：\r\n"
-                  L"• 官方覆盖（新于 DLL 时生效）：STPhrases.txt / STCharacters.txt /\r\n"
-                  L"  STPhrases_GeneratedFromRegionalPhrases.txt / TWVariants.txt /\r\n"
-                  L"  TWVariantsPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
-                  L"• 定制扩充：S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt";
+                  L"外部词库文件夹（皆选配，请放于与 DLL 同目录下的 dictionary\\）：\r\n"
+                  L"▸ 官方覆盖（文件修改时间新于 DLL 时生效）\r\n"
+                  L"  • STPhrases.txt：简转繁主短语词库\r\n"
+                  L"  • STPhrases_GeneratedFromRegionalPhrases.txt：区域词衍生防护短语\r\n"
+                  L"  • STCharacters.txt：简转繁单字词库\r\n"
+                  L"  • TWVariants.txt / TWVariantsPhrases.txt：台湾标准字形／防护短语\r\n"
+                  L"  • CJK_Compatibility_Ideographs.txt：兼容汉字归一化（存在即覆盖）\r\n"
+                  L"▸ 定制化词库（存在且未按 Shift 时生效）\r\n"
+                  L"  • S2TrawPhraseExpandedData.txt：自定义扩充短语\r\n"
+                  L"  • S2TrawExceptionData.txt：最高优先例外覆盖\r\n"
+                  L"▸ 结巴分词词库（不包进 DLL，需自行放入 dictionary\\）\r\n"
+                  L"  • jieba.dict.utf8：简体主词库（S2T 优先载入；缺则用 dict.txt.big）\r\n"
+                  L"  • hmm_model.utf8：未登录词 HMM 隐马尔可夫模型\r\n"
+                  L"  • user.dict.utf8：用户自定义分词词典（永不过滤）";
 
             const wchar_t* guideEN = kIsT2S
-                ? L"OpenCC Plugin v0.0.3.0 — Usage Guide (Toolbar Click)\r\n"
-                  L"─────────────────────────────────────────\r\n"
-                  L"• Click: Single-pass TW2S (built-in + newer official + custom dicts)\r\n"
-                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict.txt.big / jieba.dict.utf8)\r\n"
+                ? L"OpenCC Plugin v0.0.4.0 — Usage Guide (Toolbar Click)\r\n"
+                  L"───────────────────────────────────────────────────\r\n"
+                  L"• Click: Execute TW2S conversion (built-in + newer official + custom dicts)\r\n"
+                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict in dictionary\\)\r\n"
                   L"• Alt + Click: Skip Taiwan variants (pure T2S)\r\n"
                   L"• Shift + Click: Standard OpenCC dicts only (skip custom files)\r\n"
                   L"• Caps Lock: Toggle extended tofu-risk chars (TSCharactersExt; default OFF)\r\n"
                   L"\r\n"
                   L"Optional dictionary\\ folder next to DLL:\r\n"
-                  L"• Official overrides (when newer than DLL): TSPhrases.txt / TSCharacters.txt /\r\n"
-                  L"  TWVariants.txt / TWVariantsRevPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
-                  L"• Custom files: T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt"
-                : L"OpenCC Plugin v0.0.3.0 — Usage Guide (Toolbar Click)\r\n"
-                  L"─────────────────────────────────────────\r\n"
-                  L"• Click: Single-pass S2TW (built-in + newer official + custom dicts)\r\n"
-                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict.txt.big / jieba.dict.utf8)\r\n"
+                  L"▸ Official overrides (active when newer than DLL)\r\n"
+                  L"  • TSPhrases.txt: Traditional->Simplified phrases\r\n"
+                  L"  • TSCharacters.txt: T->S single chars (incl. @tofu-risk ext candidates)\r\n"
+                  L"  • TWVariants.txt / TWVariantsRevPhrases.txt: TW variants & rev phrases\r\n"
+                  L"  • CJK_Compatibility_Ideographs.txt: Compat normalization (always overrides)\r\n"
+                  L"▸ Custom files (active when present & Shift not held)\r\n"
+                  L"  • T2SrawPhraseExpandedData.txt: Custom phrases\r\n"
+                  L"  • T2SrawExceptionData.txt: Highest-priority exceptions\r\n"
+                  L"▸ Jieba files (NOT bundled; place under dictionary\\)\r\n"
+                  L"  • dict.txt.big: Trad+Simp main dict (preferred for T2S)\r\n"
+                  L"  • hmm_model.utf8: HMM model for OOV words\r\n"
+                  L"  • user.dict.utf8: Custom user segmentation dict (never pruned)"
+                : L"OpenCC Plugin v0.0.4.0 — Usage Guide (Toolbar Click)\r\n"
+                  L"───────────────────────────────────────────────────\r\n"
+                  L"• Click: Execute S2TW conversion (built-in + newer official + custom dicts)\r\n"
+                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict in dictionary\\)\r\n"
                   L"• Alt + Click: Skip Taiwan variants (pure S2T)\r\n"
                   L"• Shift + Click: Standard OpenCC dicts only (skip custom files)\r\n"
                   L"\r\n"
                   L"Optional dictionary\\ folder next to DLL:\r\n"
-                  L"• Official overrides (when newer than DLL): STPhrases.txt / STCharacters.txt /\r\n"
-                  L"  STPhrases_GeneratedFromRegionalPhrases.txt / TWVariants.txt /\r\n"
-                  L"  TWVariantsPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
-                  L"• Custom files: S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt";
+                  L"▸ Official overrides (active when newer than DLL)\r\n"
+                  L"  • STPhrases.txt: Simplified->Traditional main phrases\r\n"
+                  L"  • STPhrases_GeneratedFromRegionalPhrases.txt: Regional guard phrases\r\n"
+                  L"  • STCharacters.txt: S->T single chars\r\n"
+                  L"  • TWVariants.txt / TWVariantsPhrases.txt: TW variants & guard phrases\r\n"
+                  L"  • CJK_Compatibility_Ideographs.txt: Compat normalization (always overrides)\r\n"
+                  L"▸ Custom files (active when present & Shift not held)\r\n"
+                  L"  • S2TrawPhraseExpandedData.txt: Custom phrases\r\n"
+                  L"  • S2TrawExceptionData.txt: Highest-priority exceptions\r\n"
+                  L"▸ Jieba files (NOT bundled; place under dictionary\\)\r\n"
+                  L"  • jieba.dict.utf8: Simp main dict (preferred for S2T; else dict.txt.big)\r\n"
+                  L"  • hmm_model.utf8: HMM model for OOV words\r\n"
+                  L"  • user.dict.utf8: Custom user segmentation dict (never pruned)";
 
             SetDlgItemTextW(hDlg, IDC_LBL_USAGE_GUIDE, PickLang(ctx->langId, guideEN, guideTC, guideSC));
 
@@ -500,22 +554,14 @@ void HideEditorTip(HWND hwndView) {
     Editor_ShowTip(hwndView, &ti);
 }
 
-// Replicate T2S.jsee CSV cell toolbar refresh workaround cleanly using native Win32 APIs
+// Refresh CSV cell toolbar cleanly without sending LEFT/RIGHT keys that destroy selection
 void RefreshCsvCellBar(HWND hwndView) {
     SNDMSG(hwndView, EE_EXEC_COMMAND, static_cast<WPARAM>(3967), 0);
     SNDMSG(hwndView, EE_EXEC_COMMAND, static_cast<WPARAM>(3967), 0);
-    INPUT inputs[4] = {};
-    inputs[0].type = INPUT_KEYBOARD;
-    inputs[0].ki.wVk = VK_LEFT;
-    inputs[1].type = INPUT_KEYBOARD;
-    inputs[1].ki.wVk = VK_LEFT;
-    inputs[1].ki.dwFlags = KEYEVENTF_KEYUP;
-    inputs[2].type = INPUT_KEYBOARD;
-    inputs[2].ki.wVk = VK_RIGHT;
-    inputs[3].type = INPUT_KEYBOARD;
-    inputs[3].ki.wVk = VK_RIGHT;
-    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
-    SendInput(4, inputs, sizeof(INPUT));
+}
+
+inline bool PointLess(const POINT_PTR& a, const POINT_PTR& b) {
+    return (a.y < b.y) || (a.y == b.y && a.x < b.x);
 }
 
 struct EditorUiGuard {
@@ -553,10 +599,10 @@ struct LineChunk {
     bool isLast;
 };
 
-size_t ReadSelectionU16(HWND hwndView, std::vector<char16_t>& buf) {
+size_t ReadSelectionU16(HWND hwndView, opencc_ee::U16Buffer& buf) {
     UINT_PTR req = Editor_GetSelTextW(hwndView, 0, nullptr);
     if (req <= 1) return 0;
-    buf.resize(req);
+    buf.resize_uninit(req);
     Editor_GetSelTextW(hwndView, req, reinterpret_cast<LPWSTR>(buf.data()));
     buf[req - 1] = 0;
     return wcsnlen(reinterpret_cast<const wchar_t*>(buf.data()), req - 1);
@@ -639,7 +685,7 @@ void RunPluginConversion(HWND hwndView) {
     const int filterCount = Editor_GetFilter(hwndView, -1, nullptr, 0, nullptr, nullptr, nullptr, nullptr);
     const bool isFilterMode = (filterCount > 0);
 
-    std::vector<char16_t> inBuf;
+    opencc_ee::U16Buffer inBuf;
     POINT_PTR ptTop = { 0, 0 }, ptBottom = { 0, 0 };
     Editor_GetSelStart(hwndView, POS_LOGICAL_W, &ptTop);
     Editor_GetSelEnd(hwndView, POS_LOGICAL_W, &ptBottom);
@@ -668,6 +714,12 @@ void RunPluginConversion(HWND hwndView) {
         }
     }
 
+    // Capture original selection direction (anchor vs caret) before any edits
+    POINT_PTR origAnchor = { 0, 0 }, origCaret = { 0, 0 };
+    Editor_GetAnchorPos(hwndView, POS_LOGICAL_W, &origAnchor);
+    Editor_GetCaretPos(hwndView, POS_LOGICAL_W, &origCaret);
+    const bool origCaretAtTop = PointLess(origCaret, origAnchor);
+
     int64_t totalReplaced = 0;
 
     {
@@ -675,39 +727,70 @@ void RunPluginConversion(HWND hwndView) {
 
         // ---------------- Mode A: CSV cell selection / inline cell edit ----------------
         if (effectiveCsvCell && !isMultiSel && !isBoxSel) {
+            POINT_PTR cellAnchor = { 0, 0 }, cellCaret = { 0, 0 };
+            if (isCsvCellSel) {
+                Editor_GetAnchorPos(hwndView, POS_CELL_LOGICAL, &cellAnchor);
+                Editor_GetCaretPos(hwndView, POS_CELL_LOGICAL, &cellCaret);
+            }
+            POINT_PTR selStart = ptTop;
+            if (PointLess(ptBottom, selStart)) selStart = ptBottom;
+
             size_t len = ReadSelectionU16(hwndView, inBuf);
             if (len > 0) {
                 auto res = engine->ConvertBuffer(inBuf.data(), len, threadCount);
                 if (res.replaceCount > 0) {
                     totalReplaced += res.replaceCount;
                     Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
+                    if (isCsvCellSel) {
+                        Editor_SetAnchorPos(hwndView, POS_CELL_LOGICAL, &cellAnchor);
+                        Editor_SetCaretPosEx(hwndView, POS_CELL_LOGICAL, &cellCaret, TRUE);
+                    } else {
+                        POINT_PTR ptAfter = { 0, 0 };
+                        Editor_GetCaretPos(hwndView, POS_LOGICAL_W, &ptAfter);
+                        if (origCaretAtTop) {
+                            Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &ptAfter, FALSE);
+                            Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &selStart, TRUE);
+                        } else {
+                            Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &selStart, FALSE);
+                            Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &ptAfter, TRUE);
+                        }
+                    }
                 }
             }
         }
         // ---------------- Mode B: Multi-selection (Ctrl) ----------------
         else if (isMultiSel) {
+            struct MultiSelItem {
+                SEL_INFO si;
+                bool caretAtTop;
+            };
             UINT_PTR count = Editor_GetMultiSel(hwndView, static_cast<UINT_PTR>(-1), nullptr);
-            std::vector<SEL_INFO> sels;
+            std::vector<MultiSelItem> sels;
             sels.reserve(count);
             for (UINT_PTR i = 0; i < count; ++i) {
                 SEL_INFO si = {};
                 si.cbSize = sizeof(SEL_INFO);
                 if (Editor_GetMultiSel(hwndView, i, &si) != 0) {
-                    if (si.ptEnd.y < si.ptStart.y ||
-                        (si.ptEnd.y == si.ptStart.y && si.ptEnd.x < si.ptStart.x)) {
-                        std::swap(si.ptStart, si.ptEnd);
-                    }
-                    sels.push_back(si);
+                    bool caretAtStartBefore = (si.ptCaret.y == si.ptStart.y && si.ptCaret.x == si.ptStart.x);
+                    bool swapped = PointLess(si.ptEnd, si.ptStart);
+                    if (swapped) std::swap(si.ptStart, si.ptEnd);
+                    bool caretAtTop = (caretAtStartBefore != swapped);
+                    sels.push_back({ si, caretAtTop });
                 }
             }
-            std::sort(sels.begin(), sels.end(), [](const SEL_INFO& a, const SEL_INFO& b) {
-                if (a.ptStart.y != b.ptStart.y) return a.ptStart.y > b.ptStart.y;
-                return a.ptStart.x > b.ptStart.x;
+            std::sort(sels.begin(), sels.end(), [](const MultiSelItem& a, const MultiSelItem& b) {
+                if (a.si.ptStart.y != b.si.ptStart.y) return a.si.ptStart.y > b.si.ptStart.y;
+                return a.si.ptStart.x > b.si.ptStart.x;
             });
 
-            std::vector<SEL_INFO> updated;
+            struct UpdatedMultiSel {
+                SEL_INFO si;
+                bool caretAtTop;
+            };
+            std::vector<UpdatedMultiSel> updated;
             updated.reserve(sels.size());
-            for (const auto& si : sels) {
+            for (const auto& item : sels) {
+                const SEL_INFO& si = item.si;
                 Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, const_cast<POINT_PTR*>(&si.ptStart), FALSE);
                 Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, const_cast<POINT_PTR*>(&si.ptEnd), TRUE);
                 size_t len = ReadSelectionU16(hwndView, inBuf);
@@ -722,21 +805,31 @@ void RunPluginConversion(HWND hwndView) {
                 }
                 SEL_INFO usi = si;
                 usi.ptEnd = newEnd;
-                usi.ptCaret = newEnd;
-                updated.push_back(usi);
+                usi.ptCaret = item.caretAtTop ? usi.ptStart : newEnd;
+                updated.push_back({ usi, item.caretAtTop });
             }
             std::reverse(updated.begin(), updated.end());
             if (updated.size() == 1) {
-                Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].ptStart, FALSE);
-                Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].ptEnd, TRUE);
+                if (updated[0].caretAtTop) {
+                    Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].si.ptEnd, FALSE);
+                    Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].si.ptStart, TRUE);
+                } else {
+                    Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].si.ptStart, FALSE);
+                    Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].si.ptEnd, TRUE);
+                }
             } else if (!updated.empty()) {
+                Editor_SetSelType(hwndView, SEL_TYPE_CHAR | SEL_TYPE_MULTI);
                 for (size_t i = 0; i < updated.size(); ++i) {
-                    Editor_SetMultiSel(hwndView, i, &updated[i]);
+                    Editor_SetMultiSel(hwndView, i, &updated[i].si);
                 }
             }
         }
         // ---------------- Mode C: Vertical / Box selection (Alt) ----------------
         else if (isBoxSel) {
+            POINT_PTR vAnchor = { 0, 0 }, vCaret = { 0, 0 };
+            Editor_GetAnchorPos(hwndView, POS_VIEW, &vAnchor);
+            Editor_GetCaretPos(hwndView, POS_VIEW, &vCaret);
+
             POINT_PTR vStart = { 0, 0 }, vEnd = { 0, 0 };
             Editor_GetSelStart(hwndView, POS_VIEW, &vStart);
             Editor_GetSelEnd(hwndView, POS_VIEW, &vEnd);
@@ -757,21 +850,27 @@ void RunPluginConversion(HWND hwndView) {
                     }
                 }
             }
-            Editor_SetCaretPosEx(hwndView, POS_VIEW, &vStart, FALSE);
-            Editor_SetCaretPosEx(hwndView, POS_VIEW, &vEnd, TRUE);
-            Editor_SetSelType(hwndView, SEL_TYPE_BOX);
+            Editor_SetCaretPosEx(hwndView, POS_VIEW, &vAnchor, FALSE);
+            Editor_SetSelTypeEx(hwndView, TRUE, SEL_TYPE_BOX);
+            Editor_SetCaretPosEx(hwndView, POS_VIEW, &vCaret, TRUE);
         }
         // ---------------- Mode D: Filter mode (visible lines only!) ----------------
         else if (isFilterMode) {
+            POINT_PTR vAnchor = { 0, 0 }, vCaret = { 0, 0 };
+            Editor_GetAnchorPos(hwndView, POS_VIEW, &vAnchor);
+            Editor_GetCaretPos(hwndView, POS_VIEW, &vCaret);
+            const bool vCaretAtTop = PointLess(vCaret, vAnchor);
+
             POINT_PTR vTop = { 0, 0 }, vBot = { 0, 0 };
             Editor_GetSelStart(hwndView, POS_VIEW, &vTop);
             Editor_GetSelEnd(hwndView, POS_VIEW, &vBot);
-            if (vBot.y < vTop.y || (vBot.y == vTop.y && vBot.x < vTop.x)) {
+            if (PointLess(vBot, vTop)) {
                 std::swap(vTop, vBot);
             }
 
+            std::vector<char16_t> lineBuf;
             for (INT_PTR y = vBot.y; y >= vTop.y; --y) {
-                size_t lineLen = ReadLineU16(hwndView, POS_VIEW, static_cast<UINT_PTR>(y), inBuf);
+                size_t lineLen = ReadLineU16(hwndView, POS_VIEW, static_cast<UINT_PTR>(y), lineBuf);
                 if (lineLen == 0) continue;
 
                 INT_PTR sx = (y == vTop.y) ? vTop.x : 0;
@@ -780,7 +879,7 @@ void RunPluginConversion(HWND hwndView) {
                 if (ex > static_cast<INT_PTR>(lineLen)) ex = static_cast<INT_PTR>(lineLen);
                 if (ex <= sx) continue;
 
-                auto res = engine->ConvertBuffer(inBuf.data() + sx, static_cast<size_t>(ex - sx), 1);
+                auto res = engine->ConvertBuffer(lineBuf.data() + sx, static_cast<size_t>(ex - sx), 1);
                 if (res.replaceCount > 0) {
                     totalReplaced += res.replaceCount;
                     POINT_PTR pA = { sx, y };
@@ -788,14 +887,22 @@ void RunPluginConversion(HWND hwndView) {
                     Editor_SetCaretPosEx(hwndView, POS_VIEW, &pA, FALSE);
                     Editor_SetCaretPosEx(hwndView, POS_VIEW, &pB, TRUE);
                     Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
+                    if (y == vBot.y && ex == vBot.x) {
+                        vBot.x = sx + static_cast<INT_PTR>(res.outLen);
+                    }
                 }
             }
-            Editor_SetCaretPosEx(hwndView, POS_VIEW, &vTop, FALSE);
-            Editor_SetCaretPosEx(hwndView, POS_VIEW, &vBot, TRUE);
+            if (vCaretAtTop) {
+                Editor_SetCaretPosEx(hwndView, POS_VIEW, &vBot, FALSE);
+                Editor_SetCaretPosEx(hwndView, POS_VIEW, &vTop, TRUE);
+            } else {
+                Editor_SetCaretPosEx(hwndView, POS_VIEW, &vTop, FALSE);
+                Editor_SetCaretPosEx(hwndView, POS_VIEW, &vBot, TRUE);
+            }
         }
         // ---------------- Mode E: Standard stream / huge-file selection ----------------
         else {
-            if (ptBottom.y < ptTop.y || (ptBottom.y == ptTop.y && ptBottom.x < ptTop.x)) {
+            if (PointLess(ptBottom, ptTop)) {
                 std::swap(ptTop, ptBottom);
             }
 
@@ -896,8 +1003,13 @@ void RunPluginConversion(HWND hwndView) {
                 }
             }
 
-            Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &ptTop, FALSE);
-            Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &realBottom, TRUE);
+            if (origCaretAtTop) {
+                Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &realBottom, FALSE);
+                Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &ptTop, TRUE);
+            } else {
+                Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &ptTop, FALSE);
+                Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &realBottom, TRUE);
+            }
         }
 
         guard.Restore();

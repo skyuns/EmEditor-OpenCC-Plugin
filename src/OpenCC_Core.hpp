@@ -42,6 +42,7 @@
 
 #include "Compat_Table.hpp"
 #include "TinyInflate.hpp"
+#include "ScriptFilter_Table.hpp"
 
 namespace opencc_ee {
 
@@ -623,8 +624,31 @@ struct EngineConfig {
     }
 };
 
+// Lightweight RAII UTF-16 buffer that avoids single-threaded zero-fill on allocation
+struct U16Buffer {
+    std::unique_ptr<char16_t[]> ptr_;
+    size_t size_ = 0;
+
+    void resize_uninit(size_t n) {
+        if (n != size_) {
+            ptr_.reset(n ? new char16_t[n] : nullptr);
+            size_ = n;
+        }
+    }
+    char16_t* data() noexcept { return ptr_.get(); }
+    const char16_t* data() const noexcept { return ptr_.get(); }
+    size_t size() const noexcept { return size_; }
+    bool empty() const noexcept { return size_ == 0; }
+    char16_t& operator[](size_t i) noexcept { return ptr_[i]; }
+    const char16_t& operator[](size_t i) const noexcept { return ptr_[i]; }
+    void swap(U16Buffer& o) noexcept {
+        ptr_.swap(o.ptr_);
+        std::swap(size_, o.size_);
+    }
+};
+
 struct ConvertResult {
-    std::vector<char16_t> output; // NUL-terminated UTF-16LE buffer
+    U16Buffer output; // NUL-terminated UTF-16LE buffer (uninitialized before worker writes)
     size_t outLen = 0;
     int64_t replaceCount = 0;
 };
@@ -639,7 +663,7 @@ public:
     std::vector<std::pair<std::u16string, uint64_t>> watchedFiles;
 
     static constexpr int32_t FAST_CHANGED_BIT       = 0x00010000;
-    static constexpr int32_t FAST_COMPAT_FLAG       = 0x00020000;
+    static constexpr int32_t FAST_COMPAT_FLAG       = 0x00020000; // exact sentinel (never bitmask with FAST_MASK_IDX!)
     static constexpr int32_t FAST_FULL_COMPLEX_BIT  = 0x40000000;
     static constexpr int32_t FAST_TRIE_ONLY_BIT     = static_cast<int32_t>(0x80000000);
     static constexpr int32_t FAST_COMPLEX_FLAG      = FAST_TRIE_ONLY_BIT | FAST_FULL_COMPLEX_BIT;
@@ -1101,7 +1125,12 @@ public:
             watchedFiles.emplace_back(pBig, hasBig ? mtBig : 0);
             watchedFiles.emplace_back(pSmall, hasSmall ? mtSmall : 0);
 
-            std::u16string chosenPath = hasBig ? pBig : (hasSmall ? pSmall : u"");
+            std::u16string chosenPath;
+            if (cfg_.isT2S) {
+                chosenPath = hasBig ? pBig : (hasSmall ? pSmall : u"");
+            } else {
+                chosenPath = hasSmall ? pSmall : (hasBig ? pBig : u"");
+            }
             if (!chosenPath.empty() && ReadUtf8FileToUtf16(chosenPath, rawJieba) && !rawJieba.empty()) {
                 effectiveJieba = true;
                 std::u16string pUser = JoinPath(cfg_.dictDir, u"user.dict.utf8");
@@ -1119,6 +1148,7 @@ public:
         // 5. Build main OpenCC Trie
         mainArena_.reset(new TrieArena());
         rootNodes_.assign(65536, nullptr);
+        hasLowRoot_ = false;
         for (const auto& kv : finalDict) {
             AddOpenccWord(kv.first, kv.second);
         }
@@ -1140,7 +1170,8 @@ public:
     ConvertResult ConvertBuffer(const char16_t* inputBuf, size_t totalLen, int threadCount) const {
         ConvertResult res;
         if (!inputBuf || totalLen == 0) {
-            res.output.push_back(0);
+            res.output.resize_uninit(1);
+            res.output[0] = 0;
             return res;
         }
         if (threadCount < 1) threadCount = 1;
@@ -1177,7 +1208,7 @@ public:
         int totalChunks = static_cast<int>(cuts.size()) - 1;
         int workers = std::min(threadCount, totalChunks);
 
-        res.output.resize(totalLen + 1);
+        res.output.resize_uninit(totalLen + 1);
         char16_t* dstBase = res.output.data();
 
         std::vector<int64_t> chunkCounts(static_cast<size_t>(totalChunks), 0);
@@ -1225,7 +1256,8 @@ public:
             outOffsets[t + 1] = outOffsets[t] + clen;
         }
         size_t finalLen = outOffsets[totalChunks];
-        std::vector<char16_t> assembled(finalLen + 1);
+        U16Buffer assembled;
+        assembled.resize_uninit(finalLen + 1);
         char16_t* asmBase = assembled.data();
 
         ParallelFor(totalChunks, workers, [&](int t) {
@@ -1257,6 +1289,7 @@ private:
     std::vector<uint32_t> compatBmp_;
     std::vector<uint32_t> compatP2_;
     bool hasCompatP2_ = false;
+    bool hasLowRoot_ = false;
 
     std::vector<int32_t> fastTable_;
     std::vector<uint64_t> compactMask1_;
@@ -1447,6 +1480,9 @@ private:
                 fastTable_[c] = c;
                 continue;
             }
+            if (c < FAST_SKIP_LIMIT && rootNodes_[c]) {
+                hasLowRoot_ = true;
+            }
             TrieNode* rn = rootNodes_[c];
             if (!rn) {
                 fastTable_[c] = c;
@@ -1482,30 +1518,34 @@ private:
     void LoadOfficialJieba(const std::u16string& rawJieba,
                            const std::u16string& rawUserDict,
                            const std::u16string& rawHmm) {
-        struct RawWord {
-            std::u16string word;
+        struct WordSpan {
+            size_t off;
+            size_t len;
             double freq;
         };
-        std::vector<RawWord> baseWords;
+        std::vector<WordSpan> baseWords;
         baseWords.reserve(350000);
         double freqSum = 0.0;
 
-        size_t pos = 0, len = rawJieba.size();
+        const char16_t* rawPtr = rawJieba.data();
+        const size_t len = rawJieba.size();
+        size_t pos = 0;
         while (pos < len) {
             size_t nl = rawJieba.find(u'\n', pos);
             if (nl == std::u16string::npos) nl = len;
             size_t ce = nl;
-            if (ce > pos && rawJieba[ce - 1] == u'\r') --ce;
-            if (ce > pos && rawJieba[pos] != u'#') {
-                size_t sp1 = rawJieba.find(u' ', pos);
-                if (sp1 != std::u16string::npos && sp1 < ce) {
+            if (ce > pos && rawPtr[ce - 1] == u'\r') --ce;
+            if (ce > pos && rawPtr[pos] != u'#') {
+                size_t sp1 = pos;
+                while (sp1 < ce && rawPtr[sp1] != u' ') ++sp1;
+                if (sp1 > pos && sp1 < ce) {
                     size_t fs = sp1 + 1;
-                    while (fs < ce && rawJieba[fs] == u' ') ++fs;
-                    size_t sp2 = rawJieba.find(u' ', fs);
-                    if (sp2 == std::u16string::npos || sp2 > ce) sp2 = ce;
+                    while (fs < ce && rawPtr[fs] == u' ') ++fs;
+                    size_t sp2 = fs;
+                    while (sp2 < ce && rawPtr[sp2] != u' ') ++sp2;
                     double freq = 0.0;
-                    if (ParseAsciiDouble(rawJieba.data() + fs, sp2 - fs, freq) && freq > 0.0) {
-                        baseWords.push_back({ rawJieba.substr(pos, sp1 - pos), freq });
+                    if (ParseAsciiDouble(rawPtr + fs, sp2 - fs, freq) && freq > 0.0) {
+                        baseWords.push_back({ pos, sp1 - pos, freq });
                         freqSum += freq;
                     }
                 }
@@ -1518,19 +1558,61 @@ private:
             return;
         }
 
-        // Exact official cppjieba weights: log(freq / base_freq_sum)
+        // Build opposite-script skip lookup (BMP only, safe subset from ScriptFilter_Table.hpp)
+        std::vector<uint8_t> skipChar(65536, 0);
+        if (cfg_.isT2S) {
+            for (size_t i = 0; i < opencc_script_filter::kStrictSimpCharsLen; ++i) {
+                skipChar[opencc_script_filter::kStrictSimpChars[i]] = 1;
+            }
+        } else {
+            for (size_t i = 0; i < opencc_script_filter::kStrictTradCharsLen; ++i) {
+                skipChar[opencc_script_filter::kStrictTradChars[i]] = 1;
+            }
+        }
+
+        // Lazy log(k) cache for common integer frequencies 1..8192
+        constexpr size_t kLogCacheSize = 8193;
+        std::vector<double> logIntCache(kLogCacheSize, 0.0);
+        const double logFreqSum = std::log(freqSum);
+
+        // Exact official cppjieba weights accumulated across ALL words: log(freq) - log(freqSum)
         std::vector<double> weights;
         weights.reserve(baseWords.size());
         for (const auto& bw : baseWords) {
-            double w = std::log(bw.freq / freqSum);
+            double logF;
+            if (bw.freq >= 1.0 && bw.freq < static_cast<double>(kLogCacheSize)) {
+                size_t k = static_cast<size_t>(bw.freq);
+                if (bw.freq == static_cast<double>(k)) {
+                    double cached = logIntCache[k];
+                    if (cached == 0.0 && k > 1) {
+                        cached = std::log(static_cast<double>(k));
+                        logIntCache[k] = cached;
+                    }
+                    logF = cached;
+                } else {
+                    logF = std::log(bw.freq);
+                }
+            } else {
+                logF = std::log(bw.freq);
+            }
+            double w = logF - logFreqSum;
             weights.push_back(w);
-            AddJiebaWord(bw.word, w);
+
+            // Prune opposite-script words from Trie (freqSum/minWeight/medianWeight remain exact!)
+            const char16_t* wp = rawPtr + bw.off;
+            bool skip = false;
+            for (size_t i = 0; i < bw.len; ++i) {
+                if (skipChar[wp[i]]) { skip = true; break; }
+            }
+            if (!skip) {
+                AddJiebaWord(wp, bw.len, w);
+            }
         }
         std::sort(weights.begin(), weights.end());
         jiebaMinWeight_ = weights.front();
         double medianWeight = weights[weights.size() / 2];
 
-        // Load optional user.dict.utf8 (unspecified freq -> median_weight, matching official JiebaSegmentation.cpp!)
+        // Load optional user.dict.utf8 (NEVER pruned; unspecified freq -> medianWeight)
         if (!rawUserDict.empty()) {
             size_t up = 0, ul = rawUserDict.size();
             while (up < ul) {
@@ -1554,26 +1636,27 @@ private:
                     if (sp2 == std::u16string::npos) sp2 = line.size();
                     double freq = 0.0;
                     if (ParseAsciiDouble(line.data() + fs, sp2 - fs, freq) && freq > 0.0) {
-                        w = std::log(freq / freqSum);
+                        w = std::log(freq) - logFreqSum;
                     }
                 }
-                AddJiebaWord(word, w);
+                AddJiebaWord(word.data(), word.size(), w);
             }
         }
 
         hmm_ = ParseHmmModel(rawHmm);
     }
 
-    void AddJiebaWord(const std::u16string& word, double logFreq) {
-        if (word.empty()) return;
-        char16_t fc = word[0];
+    void AddJiebaWord(const char16_t* data, size_t wLen, double logFreq) {
+        if (!data || wLen == 0) return;
+        char16_t fc = data[0];
+        if (fc < FAST_SKIP_LIMIT) hasLowRoot_ = true;
         TrieNode* node = rootNodes_[fc];
         if (!node) {
             node = mainArena_->AllocNode();
             rootNodes_[fc] = node;
         }
-        for (size_t i = 1; i < word.size(); ++i) {
-            node = mainArena_->GetOrAddChild(node, word[i]);
+        for (size_t i = 1; i < wLen; ++i) {
+            node = mainArena_->GetOrAddChild(node, data[i]);
         }
         node->logFreq = logFreq;
         node->isJiebaWord = true;
@@ -1737,7 +1820,7 @@ private:
             int32_t entry = fTbl[fc];
 
             // L2 Fast Path: pure 1-char passthrough or 1->1 replace (zero Trie dereference!)
-            if (entry >= 0 && (entry & FAST_COMPAT_FLAG) == 0) {
+            if (entry >= 0 && entry != FAST_COMPAT_FLAG) {
                 char16_t outCh = static_cast<char16_t>(entry);
                 localReplaceCount += (entry >> 16) & 1;
                 if (useOverflow) ws.sb.push_back(outCh);
@@ -1747,7 +1830,7 @@ private:
             }
 
             // Compat normalization triggered only when a real compat codepoint is encountered
-            if (!compatChecked && (entry & FAST_COMPAT_FLAG) != 0) {
+            if (!compatChecked && entry == FAST_COMPAT_FLAG) {
                 compatChecked = true;
                 int64_t compatCnt = 0;
                 if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
@@ -1923,7 +2006,7 @@ private:
 
         for (size_t idx = len; idx-- > 0;) {
             char16_t fc = localInput[idx];
-            if (!compatChecked && (fTbl[fc] & FAST_COMPAT_FLAG) != 0) {
+            if (!compatChecked && fTbl[fc] == FAST_COMPAT_FLAG) {
                 compatChecked = true;
                 int64_t compatCnt = 0;
                 if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
@@ -1935,40 +2018,58 @@ private:
                     goto restart_jieba;
                 }
             }
-            if (fc < FAST_SKIP_LIMIT) {
+            if (!hasLowRoot_ && fc < FAST_SKIP_LIMIT) {
                 double rs = routeScore[idx + 1];
                 routeScore[idx] = rs;
+                routeNext[idx] = static_cast<int>(idx + 1);
+                routeNode[idx] = nullptr;
+                while (idx > 0 && localInput[idx - 1] < FAST_SKIP_LIMIT) {
+                    --idx;
+                    routeScore[idx] = rs;
+                    routeNext[idx] = static_cast<int>(idx + 1);
+                    routeNode[idx] = nullptr;
+                }
+                continue;
+            }
+
+            TrieNode* node = roots[fc];
+            if (!node) {
+                routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 1];
                 routeNext[idx] = static_cast<int>(idx + 1);
                 routeNode[idx] = nullptr;
                 continue;
             }
 
-            TrieNode* node = roots[fc];
-            double singleW = (node && node->isJiebaWord) ? node->logFreq : jiebaMinWeight_;
+            double singleW = node->isJiebaWord ? node->logFreq : jiebaMinWeight_;
             double bestScore = singleW + routeScore[idx + 1];
             int bestNext = static_cast<int>(idx + 1);
             TrieNode* bestNode = node;
 
-            if (node && node->fastMask1 != 0 && idx + 1 < len) {
-                TrieNode* curr = node;
-                size_t j = idx + 1;
-                while (j < len && curr->fastMask1 != 0) {
-                    char16_t nc = localInput[j];
-                    if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
-                        (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
-                    TrieNode* nxt = curr->FindChild(nc);
-                    if (!nxt) break;
-                    curr = nxt;
-                    if (curr->isJiebaWord) {
-                        double sc = curr->logFreq + routeScore[j + 1];
-                        if (sc > bestScore) {
-                            bestScore = sc;
-                            bestNext = static_cast<int>(j + 1);
-                            bestNode = curr;
-                        }
+            if (node->fastMask1 == 0 || idx + 1 >= len) {
+                routeScore[idx] = bestScore;
+                routeNext[idx] = bestNext;
+                routeNode[idx] = bestNode;
+                continue;
+            }
+
+            TrieNode* curr = node;
+            size_t j = idx + 1;
+            while (j < len && curr->fastMask1 != 0) {
+                char16_t nc = localInput[j];
+                if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                    (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                TrieNode* nxt = curr->FindChild(nc);
+                if (!nxt) break;
+                curr = nxt;
+                if (curr->isJiebaWord) {
+                    double sc = curr->logFreq + routeScore[j + 1];
+                    if (sc > bestScore) {
+                        bestScore = sc;
+                        bestNext = static_cast<int>(j + 1);
+                        bestNode = curr;
                     }
-                    ++j;
                 }
+                ++j;
             }
             routeScore[idx] = bestScore;
             routeNext[idx] = bestNext;
@@ -1979,6 +2080,14 @@ private:
         if (hmm_) {
             size_t ptr = 0;
             while (ptr < len) {
+                if (!hasLowRoot_ && localInput[ptr] < FAST_SKIP_LIMIT) {
+                    while (ptr + 3 < len &&
+                           (localInput[ptr] | localInput[ptr + 1] | localInput[ptr + 2] | localInput[ptr + 3]) < FAST_SKIP_LIMIT) {
+                        ptr += 4;
+                    }
+                    while (ptr < len && localInput[ptr] < FAST_SKIP_LIMIT) ++ptr;
+                    continue;
+                }
                 size_t nxt = static_cast<size_t>(routeNext[ptr]);
                 char16_t ch = localInput[ptr];
                 if (nxt - ptr == 1 && ch >= 0x4E00 && ch <= 0x9FFF) {
@@ -2002,13 +2111,26 @@ private:
         // Stage 2: Convert each segmented word directly using single-pass OpenCC table
         size_t i = 0;
         while (i < len) {
+            if (!hasLowRoot_ && localInput[i] < FAST_SKIP_LIMIT) {
+                size_t startI = i;
+                while (i + 3 < len &&
+                       (localInput[i] | localInput[i + 1] | localInput[i + 2] | localInput[i + 3]) < FAST_SKIP_LIMIT) {
+                    i += 4;
+                }
+                while (i < len && localInput[i] < FAST_SKIP_LIMIT) ++i;
+                size_t runLen = i - startI;
+                if (useOverflow) appendSb(localInput + startI, runLen);
+                else std::memcpy(chunkOut + startI, localInput + startI, runLen * sizeof(char16_t));
+                continue;
+            }
+
             size_t nxt = static_cast<size_t>(routeNext[i]);
             size_t wLen = (nxt > i) ? (nxt - i) : 1;
             char16_t fc = localInput[i];
 
             if (wLen == 1) {
                 int32_t entry = fTbl[fc];
-                if (entry >= 0 && (entry & FAST_COMPAT_FLAG) == 0) {
+                if (entry >= 0 && entry != FAST_COMPAT_FLAG) {
                     char16_t outCh = static_cast<char16_t>(entry);
                     localReplaceCount += (entry >> 16) & 1;
                     if (useOverflow) ws.sb.push_back(outCh);
@@ -2063,7 +2185,7 @@ private:
                 size_t pos = i + sub;
                 char16_t ch = localInput[pos];
                 int32_t e = fTbl[ch];
-                if (e >= 0 && (e & FAST_COMPAT_FLAG) == 0) {
+                if (e >= 0 && e != FAST_COMPAT_FLAG) {
                     char16_t outCh = static_cast<char16_t>(e);
                     localReplaceCount += (e >> 16) & 1;
                     if (useOverflow) ws.sb.push_back(outCh);
