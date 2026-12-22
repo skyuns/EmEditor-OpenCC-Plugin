@@ -598,6 +598,8 @@ struct BuiltinDicts {
     size_t twVariantsPhrasesLen = 0;
     const char* twVariantsRevPhrases = ""; // T2S -> TWVariantsRevPhrases.txt
     size_t twVariantsRevPhrasesLen = 0;
+    const char* regionalPhrases = "";      // S2T -> STPhrases_GeneratedFromRegionalPhrases.txt
+    size_t regionalPhrasesLen = 0;
 };
 
 struct EngineConfig {
@@ -605,7 +607,7 @@ struct EngineConfig {
     bool isAlt = false;      // Alt: skip TWVariants (pure T2S / S2T)
     bool isShift = false;    // Shift: pure standard OpenCC (skip custom expansion/exception files)
     bool wantJieba = false;  // Ctrl: enable Jieba if dictionary/dict.txt.big or jieba.dict.utf8 exists
-    bool charactersExt = true; // handle # @tofu-risk: candidates in TSCharacters.txt
+    bool charactersExt = false; // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
     int threadCount = 4;
     std::u16string dictDir;
     uint64_t dllMtime = 0;
@@ -728,6 +730,10 @@ public:
         const std::u16string rawPhrases = loadOfficial(
             cfg_.isT2S ? u"TSPhrases.txt" : u"STPhrases.txt",
             cfg_.builtin.phrases, cfg_.builtin.phrasesLen);
+        const std::u16string rawRegionalPhrases = !cfg_.isT2S
+            ? loadOfficial(u"STPhrases_GeneratedFromRegionalPhrases.txt",
+                           cfg_.builtin.regionalPhrases, cfg_.builtin.regionalPhrasesLen)
+            : u"";
         const std::u16string rawChars = loadOfficial(
             cfg_.isT2S ? u"TSCharacters.txt" : u"STCharacters.txt",
             cfg_.builtin.chars, cfg_.builtin.charsLen);
@@ -758,15 +764,22 @@ public:
         }
 
         // 3. Build single-pass merged finalDict
+        // Multi-char identity entries (key.size() >= 2 && val == key) MUST stay in the Trie
+        // as shield phrases so FMM cannot split them and over-convert substrings (e.g. 一出生).
+        auto shouldKeep = [](const std::u16string& k, const std::u16string& v) -> bool {
+            return (k.size() >= 2) || (v != k);
+        };
+
         std::unordered_map<std::u16string, std::u16string> finalDict;
         finalDict.reserve(65536);
 
         if (!cfg_.isT2S) {
             // ================= S2TW / S2T (Single-Pass Pre-Merge) =================
-            // Stage A: parse S -> T base mappings (phrases > expanded > chars)
+            // Stage A: parse S -> T base mappings (STPhrases > Regional > expanded > chars)
             std::unordered_map<std::u16string, std::u16string> baseST;
             baseST.reserve(65536);
             ParseBaseDict(rawPhrases, false, baseST);
+            if (!rawRegionalPhrases.empty()) ParseBaseDict(rawRegionalPhrases, false, baseST);
             if (!rawPhraseExp.empty()) ParseBaseDict(rawPhraseExp, false, baseST);
             ParseBaseDict(rawChars, false, baseST);
 
@@ -820,10 +833,10 @@ public:
                 for (const auto& kv : baseST) {
                     auto ex = exceptionMap.find(kv.first);
                     if (ex != exceptionMap.end()) {
-                        if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                        if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
                     } else {
                         std::u16string twTarget = applyT2TW(kv.second);
-                        if (twTarget != kv.first) finalDict.emplace(kv.first, std::move(twTarget));
+                        if (shouldKeep(kv.first, twTarget)) finalDict.emplace(kv.first, std::move(twTarget));
                     }
                 }
                 // Also include standalone T -> TW entries not already in baseST
@@ -831,9 +844,96 @@ public:
                     if (finalDict.find(kv.first) == finalDict.end()) {
                         auto ex = exceptionMap.find(kv.first);
                         if (ex != exceptionMap.end()) {
-                            if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
-                        } else if (kv.second != kv.first) {
+                            if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
+                        } else if (shouldKeep(kv.first, kv.second)) {
                             finalDict.emplace(kv.first, kv.second);
+                        }
+                    }
+                }
+                // Project TWVariantsPhrases back to Simplified spellings so single-pass S2TW
+                // matches official two-stage s2tw.json (e.g. 扑棱 -> 撲棱, 纯吃茶 -> 純喫茶).
+                if (!twPhraseMap.empty()) {
+                    std::unordered_map<char16_t, std::vector<char16_t>> t2sChars;
+                    std::unordered_map<char16_t, std::vector<std::pair<std::u16string, std::u16string>>> stPhraseByFirst;
+                    std::unordered_map<char16_t, std::u16string> stCharMap;
+                    for (const auto& kv : baseST) {
+                        if (kv.first.size() == 1) {
+                            stCharMap[kv.first[0]] = kv.second;
+                            if (kv.second.size() == 1 && kv.first[0] != kv.second[0]) {
+                                t2sChars[kv.second[0]].push_back(kv.first[0]);
+                            }
+                        } else if (!kv.first.empty()) {
+                            stPhraseByFirst[kv.first[0]].emplace_back(kv.first, kv.second);
+                        }
+                    }
+                    for (auto& kv : stPhraseByFirst) {
+                        std::sort(kv.second.begin(), kv.second.end(),
+                                  [](const auto& a, const auto& b) { return a.first.size() > b.first.size(); });
+                    }
+                    auto applyS2T = [&](const std::u16string& sStr) -> std::u16string {
+                        std::u16string out;
+                        out.reserve(sStr.size());
+                        size_t i = 0;
+                        while (i < sStr.size()) {
+                            char16_t ch = sStr[i];
+                            bool matched = false;
+                            auto pit = stPhraseByFirst.find(ch);
+                            if (pit != stPhraseByFirst.end()) {
+                                for (const auto& rule : pit->second) {
+                                    size_t rl = rule.first.size();
+                                    if (i + rl <= sStr.size() &&
+                                        std::memcmp(sStr.data() + i, rule.first.data(), rl * sizeof(char16_t)) == 0) {
+                                        out += rule.second;
+                                        i += rl;
+                                        matched = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (!matched) {
+                                auto cit = stCharMap.find(ch);
+                                if (cit != stCharMap.end()) out += cit->second;
+                                else out.push_back(ch);
+                                ++i;
+                            }
+                        }
+                        return out;
+                    };
+
+                    constexpr size_t kMaxProjCandidates = 64;
+                    for (const auto& kv : twPhraseMap) {
+                        if (kv.first.size() < 2) continue;
+                        std::vector<std::u16string> cands;
+                        cands.push_back(u"");
+                        for (char16_t ch : kv.first) {
+                            auto it = t2sChars.find(ch);
+                            if (it == t2sChars.end() || it->second.empty()) {
+                                for (auto& c : cands) c.push_back(ch);
+                            } else {
+                                std::vector<std::u16string> next;
+                                next.reserve(std::min<size_t>(kMaxProjCandidates, cands.size() * (it->second.size() + 1)));
+                                for (const auto& c : cands) {
+                                    if (next.size() >= kMaxProjCandidates) break;
+                                    next.push_back(c + ch);
+                                    for (char16_t alt : it->second) {
+                                        if (next.size() >= kMaxProjCandidates) break;
+                                        next.push_back(c + alt);
+                                    }
+                                }
+                                cands.swap(next);
+                            }
+                        }
+                        for (const auto& sc : cands) {
+                            if (sc == kv.first) continue;
+                            if (finalDict.find(sc) != finalDict.end()) continue;
+                            if (applyS2T(sc) == kv.first) {
+                                auto ex = exceptionMap.find(sc);
+                                if (ex != exceptionMap.end()) {
+                                    if (shouldKeep(sc, ex->second)) finalDict.emplace(sc, ex->second);
+                                } else if (shouldKeep(sc, kv.second)) {
+                                    finalDict.emplace(sc, kv.second);
+                                }
+                            }
                         }
                     }
                 }
@@ -853,15 +953,15 @@ public:
                 for (const auto& kv : baseST) {
                     auto ex = exceptionMap.find(kv.first);
                     if (ex != exceptionMap.end()) {
-                        if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
-                    } else if (kv.second != kv.first) {
+                        if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
+                    } else if (shouldKeep(kv.first, kv.second)) {
                         finalDict.emplace(kv.first, kv.second);
                     }
                 }
             }
             // Any exception entries whose keys weren't in base dicts
             for (const auto& kv : exceptionMap) {
-                if (finalDict.find(kv.first) == finalDict.end() && kv.second != kv.first) {
+                if (finalDict.find(kv.first) == finalDict.end() && shouldKeep(kv.first, kv.second)) {
                     finalDict.emplace(kv.first, kv.second);
                 }
             }
@@ -921,8 +1021,8 @@ public:
             for (const auto& kv : baseTS) {
                 auto ex = exceptionMap.find(kv.first);
                 if (ex != exceptionMap.end()) {
-                    if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
-                } else if (kv.second != kv.first) {
+                    if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
+                } else if (shouldKeep(kv.first, kv.second)) {
                     finalDict.emplace(kv.first, kv.second);
                 }
             }
@@ -939,10 +1039,10 @@ public:
                     if (finalDict.find(kv.first) != finalDict.end()) continue;
                     auto ex = exceptionMap.find(kv.first);
                     if (ex != exceptionMap.end()) {
-                        if (ex->second != kv.first) finalDict.emplace(kv.first, ex->second);
+                        if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
                     } else {
                         std::u16string sTarget = applyT2S(kv.second);
-                        if (sTarget != kv.first) finalDict.emplace(kv.first, std::move(sTarget));
+                        if (shouldKeep(kv.first, sTarget)) finalDict.emplace(kv.first, std::move(sTarget));
                     }
                 }
                 // 2) TWVariantsRev chars: tw -> t -> S
@@ -975,15 +1075,15 @@ public:
                     if (hasTwVariant && finalDict.find(twKey) == finalDict.end()) {
                         auto ex = exceptionMap.find(twKey);
                         if (ex != exceptionMap.end()) {
-                            if (ex->second != twKey) finalDict.emplace(std::move(twKey), ex->second);
-                        } else if (kv.second != twKey) {
+                            if (shouldKeep(twKey, ex->second)) finalDict.emplace(std::move(twKey), ex->second);
+                        } else if (shouldKeep(twKey, kv.second)) {
                             finalDict.emplace(std::move(twKey), kv.second);
                         }
                     }
                 }
             }
             for (const auto& kv : exceptionMap) {
-                if (finalDict.find(kv.first) == finalDict.end() && kv.second != kv.first) {
+                if (finalDict.find(kv.first) == finalDict.end() && shouldKeep(kv.first, kv.second)) {
                     finalDict.emplace(kv.first, kv.second);
                 }
             }
@@ -1343,7 +1443,7 @@ private:
                 fastTable_[c] = FAST_COMPAT_FLAG;
                 continue;
             }
-            if (c < FAST_SKIP_LIMIT) {
+            if (c < FAST_SKIP_LIMIT && !rootNodes_[c]) {
                 fastTable_[c] = c;
                 continue;
             }

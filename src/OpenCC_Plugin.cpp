@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.2.0
+// Version: 0.0.3.0
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -13,6 +13,8 @@
 //                    or jieba.dict.utf8 is present; otherwise runs normal FMM)
 //   - Alt  + click : Skip TWVariants (pure T2S / S2T)
 //   - Shift+ click : Standard OpenCC only (skip custom expansion/exception files)
+//   - Caps Lock    : (T2S only) Toggle tofu-risk extended chars (TSCharactersExt);
+//                    default OFF matching official OpenCC, invertible in Properties
 //
 // Supported Selection Modes (100% in-process, zero clipboard!):
 //   - Standard stream / line selection (small & 1GB+ huge files, chunked bottom-to-top)
@@ -46,9 +48,11 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.2.0";
-static constexpr const char*    kPluginVersionA = "0.0.2.0";
-static constexpr const wchar_t* kRegValueHighResIcon = L"UseHighResIcon";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.3.0";
+static constexpr const char*    kPluginVersionA = "0.0.3.0";
+#ifdef OPENCC_MODE_T2S
+static constexpr const wchar_t* kRegValueCapsEnablesExt = L"CapsLockEnablesExt";
+#endif
 
 #include <windows.h>
 #include <windowsx.h>
@@ -84,24 +88,26 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 
 #define IDB_ICON_16                 201
 #define IDB_ICON_24                 202
-#define IDB_ICON_48                 203
 
 #define IDR_DICT_PHRASES            301
 #define IDR_DICT_CHARS              302
 #define IDR_DICT_TW_VAR             303
 #define IDR_DICT_TW_VAR_PHRASES     304
 #define IDR_DICT_TW_VAR_REV_PHRASES 305
+#define IDR_DICT_ST_REGIONAL        306
 
 #define IDD_PROPERTIES              401
-#define IDC_CHK_HIGH_RES_ICON       1001
-#define IDC_LBL_RESTART_HINT        1002
+#define IDC_LBL_USAGE_GUIDE         1001
+#define IDC_CHK_CAPS_ENABLES_EXT    1002
 
 namespace {
 
 HINSTANCE g_hInst = nullptr;
 std::atomic<bool> g_pinned{ false };
 std::atomic<HWND> g_hwndEmEditor{ nullptr };
-std::atomic<int>  g_highResIconCache{ -1 }; // -1=unloaded, 0=24x24, 1=48x48
+#ifdef OPENCC_MODE_T2S
+std::atomic<int>  g_capsEnablesExtCache{ -1 }; // -1=unloaded, 0=inverted, 1=CapsLock ON enables Ext (default)
+#endif
 
 void RememberEditorHwnd(HWND hwndView) {
     if (hwndView && IsWindow(hwndView)) {
@@ -124,6 +130,7 @@ void PinSelfModuleOnce() {
 // ============================================================================
 // Persistent Plug-in Preferences (EmEditor Native Registry / Portable INI)
 // ============================================================================
+#ifdef OPENCC_MODE_T2S
 std::wstring GetPortablePluginsIniPath() {
     wchar_t exePath[MAX_PATH * 4] = {};
     DWORD got = GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(sizeof(exePath) / sizeof(wchar_t)));
@@ -139,23 +146,23 @@ std::wstring GetPortablePluginsIniPath() {
     return L"";
 }
 
-bool LoadHighResIconPref(HWND hwndHint) {
-    int cached = g_highResIconCache.load(std::memory_order_relaxed);
+bool LoadCapsEnablesExtPref(HWND hwndHint) {
+    int cached = g_capsEnablesExtCache.load(std::memory_order_relaxed);
     if (cached >= 0) return (cached != 0);
 
-    bool result = false;
+    bool result = true; // default checked: Caps Lock ON enables TSCharactersExt
     HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
     bool loaded = false;
 
     // Primary: EmEditor's native settings API (automatically chooses Registry or eePlugins.ini)
     if (eeHwnd && IsWindow(eeHwnd)) {
-        DWORD dwVal = 0;
+        DWORD dwVal = 1;
         DWORD dwSize = sizeof(dwVal);
         LRESULT rc = Editor_RegQueryValue(
             eeHwnd,
             EEREG_EMEDITORPLUGIN,
             kPluginSection,
-            kRegValueHighResIcon,
+            kRegValueCapsEnablesExt,
             REG_DWORD,
             reinterpret_cast<BYTE*>(&dwVal),
             &dwSize,
@@ -167,18 +174,18 @@ bool LoadHighResIconPref(HWND hwndHint) {
         }
     }
 
-    // Fallback (crucial during EmEditor startup EP_GET_BITMAP before any view HWND is seen)
+    // Fallback: portable eePlugins.ini or HKCU registry
     if (!loaded) {
         std::wstring iniPath = GetPortablePluginsIniPath();
         if (!iniPath.empty()) {
-            UINT v = GetPrivateProfileIntW(kPluginSection, kRegValueHighResIcon, 0, iniPath.c_str());
+            UINT v = GetPrivateProfileIntW(kPluginSection, kRegValueCapsEnablesExt, 1, iniPath.c_str());
             result = (v != 0);
             loaded = true;
         } else {
             std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
-            DWORD dwVal = 0;
+            DWORD dwVal = 1;
             DWORD dwSize = sizeof(dwVal);
-            if (RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), kRegValueHighResIcon,
+            if (RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), kRegValueCapsEnablesExt,
                              RRF_RT_REG_DWORD, nullptr, &dwVal, &dwSize) == ERROR_SUCCESS) {
                 result = (dwVal != 0);
                 loaded = true;
@@ -186,11 +193,11 @@ bool LoadHighResIconPref(HWND hwndHint) {
         }
     }
 
-    g_highResIconCache.store(result ? 1 : 0, std::memory_order_relaxed);
+    g_capsEnablesExtCache.store(result ? 1 : 0, std::memory_order_relaxed);
     return result;
 }
 
-void SaveHighResIconPref(HWND hwndHint, bool enabled) {
+void SaveCapsEnablesExtPref(HWND hwndHint, bool enabled) {
     DWORD dwVal = enabled ? 1u : 0u;
     HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
     bool saved = false;
@@ -200,7 +207,7 @@ void SaveHighResIconPref(HWND hwndHint, bool enabled) {
             eeHwnd,
             EEREG_EMEDITORPLUGIN,
             kPluginSection,
-            kRegValueHighResIcon,
+            kRegValueCapsEnablesExt,
             REG_DWORD,
             reinterpret_cast<const BYTE*>(&dwVal),
             sizeof(dwVal),
@@ -212,21 +219,22 @@ void SaveHighResIconPref(HWND hwndHint, bool enabled) {
     if (!saved) {
         std::wstring iniPath = GetPortablePluginsIniPath();
         if (!iniPath.empty()) {
-            WritePrivateProfileStringW(kPluginSection, kRegValueHighResIcon, enabled ? L"1" : L"0", iniPath.c_str());
+            WritePrivateProfileStringW(kPluginSection, kRegValueCapsEnablesExt, enabled ? L"1" : L"0", iniPath.c_str());
         } else {
             std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
             HKEY hKey = nullptr;
             if (RegCreateKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE,
                                 nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
-                RegSetValueExW(hKey, kRegValueHighResIcon, 0, REG_DWORD,
+                RegSetValueExW(hKey, kRegValueCapsEnablesExt, 0, REG_DWORD,
                                reinterpret_cast<const BYTE*>(&dwVal), sizeof(dwVal));
                 RegCloseKey(hKey);
             }
         }
     }
 
-    g_highResIconCache.store(enabled ? 1 : 0, std::memory_order_relaxed);
+    g_capsEnablesExtCache.store(enabled ? 1 : 0, std::memory_order_relaxed);
 }
+#endif
 
 inline const wchar_t* PickLang(UINT langId, const wchar_t* en, const wchar_t* tc, const wchar_t* sc) {
     if (langId == 1028 || langId == 3076 || langId == 5124) return tc;
@@ -249,7 +257,7 @@ UINT QueryUiLangId(HWND hwndHint) {
 struct PropsDlgCtx {
     HWND hwndEditor;
     UINT langId;
-    bool highResIcon;
+    bool capsEnablesExt;
 };
 
 INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
@@ -259,26 +267,101 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
         SetWindowLongPtrW(hDlg, DWLP_USER, reinterpret_cast<LONG_PTR>(ctx));
         if (ctx) {
             const wchar_t* title = kIsT2S
-                ? PickLang(ctx->langId, L"OpenCC T2S - Properties", L"OpenCC T2S - 屬性", L"OpenCC T2S - 属性")
-                : PickLang(ctx->langId, L"OpenCC S2T - Properties", L"OpenCC S2T - 屬性", L"OpenCC S2T - 属性");
+                ? PickLang(ctx->langId, L"OpenCC T2S - Properties", L"OpenCC T2S - 屬性與操作說明", L"OpenCC T2S - 属性与操作说明")
+                : PickLang(ctx->langId, L"OpenCC S2T - Properties", L"OpenCC S2T - 屬性與操作說明", L"OpenCC S2T - 属性与操作说明");
             SetWindowTextW(hDlg, title);
 
-            SetDlgItemTextW(hDlg, IDC_CHK_HIGH_RES_ICON, PickLang(
-                ctx->langId,
-                L"Use high-resolution toolbar icon (48×48)",
-                L"使用高解析工具列圖示 (48×48)",
-                L"使用高分辨率工具栏图标 (48×48)"
-            ));
-            SetDlgItemTextW(hDlg, IDC_LBL_RESTART_HINT, PickLang(
-                ctx->langId,
-                L"(Takes effect after restarting EmEditor)",
-                L"(重新啟動 EmEditor 後生效)",
-                L"(重新启动 EmEditor 后生效)"
-            ));
-            SetDlgItemTextW(hDlg, IDOK, PickLang(ctx->langId, L"OK", L"確定", L"确定"));
-            SetDlgItemTextW(hDlg, IDCANCEL, PickLang(ctx->langId, L"Cancel", L"取消", L"取消"));
+            const wchar_t* guideTC = kIsT2S
+                ? L"OpenCC Plugin v0.0.3.0 — 操作方式（點擊工具列按鈕）\r\n"
+                  L"─────────────────────────────────────────\r\n"
+                  L"• 直接點擊：單趟 TW2S（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
+                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                  L"• Alt + 點擊：略過台灣字形修正（純 T2S）\r\n"
+                  L"• Shift + 點擊：僅使用標準 OpenCC 詞庫（略過客製擴充與例外檔）\r\n"
+                  L"• Caps Lock：切換擴充字轉換（TSCharactersExt；預設對齊官方關閉）\r\n"
+                  L"\r\n"
+                  L"外部詞庫資料夾（與 DLL 同目錄下的 dictionary\\）：\r\n"
+                  L"• 官方覆寫（新於 DLL 時生效）：TSPhrases.txt / TSCharacters.txt /\r\n"
+                  L"  TWVariants.txt / TWVariantsRevPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
+                  L"• 客製擴充：T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt"
+                : L"OpenCC Plugin v0.0.3.0 — 操作方式（點擊工具列按鈕）\r\n"
+                  L"─────────────────────────────────────────\r\n"
+                  L"• 直接點擊：單趟 S2TW（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
+                  L"• Ctrl + 點擊：啟用官方標準結巴分詞（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                  L"• Alt + 點擊：略過台灣字形修正（純 S2T）\r\n"
+                  L"• Shift + 點擊：僅使用標準 OpenCC 詞庫（略過客製擴充與例外檔）\r\n"
+                  L"\r\n"
+                  L"外部詞庫資料夾（與 DLL 同目錄下的 dictionary\\）：\r\n"
+                  L"• 官方覆寫（新於 DLL 時生效）：STPhrases.txt / STCharacters.txt /\r\n"
+                  L"  STPhrases_GeneratedFromRegionalPhrases.txt / TWVariants.txt /\r\n"
+                  L"  TWVariantsPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
+                  L"• 客製擴充：S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt";
 
-            CheckDlgButton(hDlg, IDC_CHK_HIGH_RES_ICON, ctx->highResIcon ? BST_CHECKED : BST_UNCHECKED);
+            const wchar_t* guideSC = kIsT2S
+                ? L"OpenCC Plugin v0.0.3.0 — 操作方式（点击工具栏按钮）\r\n"
+                  L"─────────────────────────────────────────\r\n"
+                  L"• 直接点击：单趟 TW2S（内置基准 + 较新官方覆盖 + 定制档）\r\n"
+                  L"• Ctrl + 点击：启用官方标准结巴分词（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                  L"• Alt + 点击：略过台湾字形修正（纯 T2S）\r\n"
+                  L"• Shift + 点击：仅使用标准 OpenCC 词库（略过定制扩充与例外档）\r\n"
+                  L"• Caps Lock：切换扩展字转换（TSCharactersExt；默认对齐官方关闭）\r\n"
+                  L"\r\n"
+                  L"外部词库文件夹（与 DLL 同目录下的 dictionary\\）：\r\n"
+                  L"• 官方覆盖（新于 DLL 时生效）：TSPhrases.txt / TSCharacters.txt /\r\n"
+                  L"  TWVariants.txt / TWVariantsRevPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
+                  L"• 定制扩充：T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt"
+                : L"OpenCC Plugin v0.0.3.0 — 操作方式（点击工具栏按钮）\r\n"
+                  L"─────────────────────────────────────────\r\n"
+                  L"• 直接点击：单趟 S2TW（内置基准 + 较新官方覆盖 + 定制档）\r\n"
+                  L"• Ctrl + 点击：启用官方标准结巴分词（需放置 dict.txt.big 或 jieba.dict.utf8）\r\n"
+                  L"• Alt + 点击：略过台湾字形修正（纯 S2T）\r\n"
+                  L"• Shift + 点击：仅使用标准 OpenCC 词库（略过定制扩充与例外档）\r\n"
+                  L"\r\n"
+                  L"外部词库文件夹（与 DLL 同目录下的 dictionary\\）：\r\n"
+                  L"• 官方覆盖（新于 DLL 时生效）：STPhrases.txt / STCharacters.txt /\r\n"
+                  L"  STPhrases_GeneratedFromRegionalPhrases.txt / TWVariants.txt /\r\n"
+                  L"  TWVariantsPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
+                  L"• 定制扩充：S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt";
+
+            const wchar_t* guideEN = kIsT2S
+                ? L"OpenCC Plugin v0.0.3.0 — Usage Guide (Toolbar Click)\r\n"
+                  L"─────────────────────────────────────────\r\n"
+                  L"• Click: Single-pass TW2S (built-in + newer official + custom dicts)\r\n"
+                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict.txt.big / jieba.dict.utf8)\r\n"
+                  L"• Alt + Click: Skip Taiwan variants (pure T2S)\r\n"
+                  L"• Shift + Click: Standard OpenCC dicts only (skip custom files)\r\n"
+                  L"• Caps Lock: Toggle extended tofu-risk chars (TSCharactersExt; default OFF)\r\n"
+                  L"\r\n"
+                  L"Optional dictionary\\ folder next to DLL:\r\n"
+                  L"• Official overrides (when newer than DLL): TSPhrases.txt / TSCharacters.txt /\r\n"
+                  L"  TWVariants.txt / TWVariantsRevPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
+                  L"• Custom files: T2SrawPhraseExpandedData.txt / T2SrawExceptionData.txt"
+                : L"OpenCC Plugin v0.0.3.0 — Usage Guide (Toolbar Click)\r\n"
+                  L"─────────────────────────────────────────\r\n"
+                  L"• Click: Single-pass S2TW (built-in + newer official + custom dicts)\r\n"
+                  L"• Ctrl + Click: Official cppjieba segmentation (requires dict.txt.big / jieba.dict.utf8)\r\n"
+                  L"• Alt + Click: Skip Taiwan variants (pure S2T)\r\n"
+                  L"• Shift + Click: Standard OpenCC dicts only (skip custom files)\r\n"
+                  L"\r\n"
+                  L"Optional dictionary\\ folder next to DLL:\r\n"
+                  L"• Official overrides (when newer than DLL): STPhrases.txt / STCharacters.txt /\r\n"
+                  L"  STPhrases_GeneratedFromRegionalPhrases.txt / TWVariants.txt /\r\n"
+                  L"  TWVariantsPhrases.txt / CJK_Compatibility_Ideographs.txt\r\n"
+                  L"• Custom files: S2TrawPhraseExpandedData.txt / S2TrawExceptionData.txt";
+
+            SetDlgItemTextW(hDlg, IDC_LBL_USAGE_GUIDE, PickLang(ctx->langId, guideEN, guideTC, guideSC));
+
+#ifdef OPENCC_MODE_T2S
+            SetDlgItemTextW(hDlg, IDC_CHK_CAPS_ENABLES_EXT, PickLang(
+                ctx->langId,
+                L"Caps Lock ON enables extended characters (TSCharactersExt).\nUncheck to invert (ON by default; Caps Lock ON disables).",
+                L"開啟 Caps Lock 時啟用擴充字轉換（TSCharactersExt，預設勾選）。\n取消勾選可反轉（平常啟用，開啟 Caps Lock 時停用）。",
+                L"开启 Caps Lock 时启用扩展字转换（TSCharactersExt，默认勾选）。\n取消勾选可反转（平常启用，开启 Caps Lock 时停用）。"
+            ));
+            CheckDlgButton(hDlg, IDC_CHK_CAPS_ENABLES_EXT, ctx->capsEnablesExt ? BST_CHECKED : BST_UNCHECKED);
+            SetDlgItemTextW(hDlg, IDCANCEL, PickLang(ctx->langId, L"Cancel", L"取消", L"取消"));
+#endif
+            SetDlgItemTextW(hDlg, IDOK, PickLang(ctx->langId, L"OK", L"確定", L"确定"));
 
             // Apply EmEditor Very Dark theme if supported
             if (ctx->hwndEditor && IsWindow(ctx->hwndEditor)) {
@@ -300,11 +383,13 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
     case WM_COMMAND: {
         WORD id = LOWORD(wParam);
         if (id == IDOK) {
+#ifdef OPENCC_MODE_T2S
             PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
             if (ctx) {
-                ctx->highResIcon = (IsDlgButtonChecked(hDlg, IDC_CHK_HIGH_RES_ICON) == BST_CHECKED);
-                SaveHighResIconPref(ctx->hwndEditor, ctx->highResIcon);
+                ctx->capsEnablesExt = (IsDlgButtonChecked(hDlg, IDC_CHK_CAPS_ENABLES_EXT) == BST_CHECKED);
+                SaveCapsEnablesExtPref(ctx->hwndEditor, ctx->capsEnablesExt);
             }
+#endif
             EndDialog(hDlg, IDOK);
             return TRUE;
         }
@@ -362,6 +447,11 @@ opencc_ee::BuiltinDicts LoadBuiltinDicts() {
     bd.twVariantsPhrasesLen = twPhr.len;
     bd.twVariantsRevPhrases = twRev.data;
     bd.twVariantsRevPhrasesLen = twRev.len;
+    if (!kIsT2S) {
+        auto reg = LoadRcData(IDR_DICT_ST_REGIONAL);
+        bd.regionalPhrases = reg.data;
+        bd.regionalPhrasesLen = reg.len;
+    }
     return bd;
 }
 
@@ -493,6 +583,7 @@ void RunPluginConversion(HWND hwndView) {
     const bool isCtrl  = (GetKeyState(VK_CONTROL) < 0);
     const bool isAlt   = (GetKeyState(VK_MENU) < 0);
     const bool isShift = (GetKeyState(VK_SHIFT) < 0);
+    const bool isCapsLockOn = ((GetKeyState(VK_CAPITAL) & 1) != 0);
 
     PinSelfModuleOnce();
 
@@ -513,7 +604,13 @@ void RunPluginConversion(HWND hwndView) {
     cfg.isAlt = isAlt;
     cfg.isShift = isShift;
     cfg.wantJieba = isCtrl;
-    cfg.charactersExt = true;
+#ifdef OPENCC_MODE_T2S
+    const bool capsEnablesExt = LoadCapsEnablesExtPref(hwndView);
+    cfg.charactersExt = capsEnablesExt ? isCapsLockOn : !isCapsLockOn;
+#else
+    (void)isCapsLockOn;
+    cfg.charactersExt = false;
+#endif
     cfg.threadCount = threadCount;
     GetSelfPaths(cfg.dictDir, cfg.dllMtime);
     cfg.builtin = LoadBuiltinDicts();
@@ -826,6 +923,10 @@ void RunPluginConversion(HWND hwndView) {
     std::wstring jiebaSC = engine->effectiveJieba ? L"结巴分词，" : L"";
     std::wstring jiebaEN = engine->effectiveJieba ? L"Jieba, " : L"";
 
+    std::wstring extTC = (kIsT2S && cfg.charactersExt) ? L"擴充字，" : L"";
+    std::wstring extSC = (kIsT2S && cfg.charactersExt) ? L"扩展字，" : L"";
+    std::wstring extEN = (kIsT2S && cfg.charactersExt) ? L"Ext, " : L"";
+
     std::wstring shiftTC = isShift ? L"標準 OpenCC，" : L"";
     std::wstring shiftSC = isShift ? L"标准 OpenCC，" : L"";
     std::wstring shiftEN = isShift ? L"Standard OpenCC, " : L"";
@@ -833,24 +934,24 @@ void RunPluginConversion(HWND hwndView) {
     std::wstring status;
     if (totalReplaced == 0) {
         if (langId == 1028 || langId == 3076 || langId == 5124) {
-            status = L"ℹ️ 內容未包含需要變更的文字，未執行 " + std::wstring(modeTC) + L" 轉換 (耗時 " + elapsedStr + L" 秒)";
+            status = L"ℹ️ 內容未包含需要變更的文字，未執行 " + std::wstring(modeTC) + L" 轉換 [耗時 " + elapsedStr + L" 秒]";
         } else if (langId == 2052 || langId == 4100) {
-            status = L"ℹ️ 内容未包含需要变更的文本，未运行 " + std::wstring(modeSC) + L" 转换 (耗时 " + elapsedStr + L" 秒)";
+            status = L"ℹ️ 内容未包含需要变更的文本，未运行 " + std::wstring(modeSC) + L" 转换 [耗时 " + elapsedStr + L" 秒]";
         } else {
-            status = L"ℹ️ OpenCC Plugin: no text requiring changes was found (" + elapsedStr + L" s).";
+            status = L"ℹ️ OpenCC Plugin: no text requiring changes was found [" + elapsedStr + L" s].";
         }
     } else {
         std::wstring cntStr = FormatInt64(totalReplaced);
         std::wstring thrStr = FormatInt64(threadCount);
         if (langId == 1028 || langId == 3076 || langId == 5124) {
-            status = L"✅ OpenCC Plugin 轉換完成 (" + std::wstring(modeTC) + L"，" + jiebaTC + shiftTC +
-                     L"共取代 " + cntStr + L" 處，耗時 " + elapsedStr + L" 秒，" + thrStr + L" 執行緒)";
+            status = L"✅ OpenCC Plugin 轉換完成 [" + std::wstring(modeTC) + L"，" + jiebaTC + extTC + shiftTC +
+                     L"共取代 " + cntStr + L" 處，耗時 " + elapsedStr + L" 秒，" + thrStr + L" 執行緒]";
         } else if (langId == 2052 || langId == 4100) {
-            status = L"✅ OpenCC Plugin 转换完成 (" + std::wstring(modeSC) + L"，" + jiebaSC + shiftSC +
-                     L"共替换 " + cntStr + L" 处，耗时 " + elapsedStr + L" 秒，" + thrStr + L" 线程)";
+            status = L"✅ OpenCC Plugin 转换完成 [" + std::wstring(modeSC) + L"，" + jiebaSC + extSC + shiftSC +
+                     L"共替换 " + cntStr + L" 处，耗时 " + elapsedStr + L" 秒，" + thrStr + L" 线程]";
         } else {
-            status = L"✅ OpenCC Plugin completed (" + std::wstring(modeEN) + L", " + jiebaEN + shiftEN +
-                     cntStr + L" replacements in " + elapsedStr + L"s, " + thrStr + L" threads)";
+            status = L"✅ OpenCC Plugin completed [" + std::wstring(modeEN) + L", " + jiebaEN + extEN + shiftEN +
+                     cntStr + L" replacements in " + elapsedStr + L"s, " + thrStr + L" threads]";
         }
     }
     Editor_SetStatusW(hwndView, status.c_str(), 0);
@@ -935,13 +1036,10 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
                            kIsT2S ? L"OpenCC 繁(台)轉簡 (T2S)" : L"OpenCC 簡轉繁(台) (S2T)");
     case EP_GET_STATUS_MESSAGE:
         return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
-                           kIsT2S ? L"OpenCC Plugin: Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: Standard)"
+                           kIsT2S ? L"OpenCC Plugin: Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: Standard, CapsLock: Ext)"
                                   : L"OpenCC Plugin: Simplified to Traditional (TW) (Ctrl: Jieba, Alt: skip TW, Shift: Standard)");
     case EP_GET_BITMAP:
-        if (wParam & BITMAP_LARGE) {
-            return LoadHighResIconPref(nullptr) ? IDB_ICON_48 : IDB_ICON_24;
-        }
-        return IDB_ICON_16;
+        return (wParam & BITMAP_LARGE) ? IDB_ICON_24 : IDB_ICON_16;
     case EP_GET_MASK:
         return (wParam & BITMAP_24BIT_COLOR) ? RGB(255, 0, 255) : 0;
     case EP_GET_INFO:
@@ -958,7 +1056,11 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
         PropsDlgCtx ctx;
         ctx.hwndEditor = g_hwndEmEditor.load(std::memory_order_relaxed);
         ctx.langId = QueryUiLangId(ctx.hwndEditor);
-        ctx.highResIcon = LoadHighResIconPref(ctx.hwndEditor);
+#ifdef OPENCC_MODE_T2S
+        ctx.capsEnablesExt = LoadCapsEnablesExtPref(ctx.hwndEditor);
+#else
+        ctx.capsEnablesExt = false;
+#endif
         DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PROPERTIES), hwnd,
                         PropertiesDlgProc, reinterpret_cast<LPARAM>(&ctx));
         return TRUE;

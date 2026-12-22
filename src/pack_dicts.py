@@ -12,6 +12,7 @@ DICTS = [
     "TSPhrases.txt",
     "TSCharacters.txt",
     "STPhrases.txt",
+    "STPhrases_GeneratedFromRegionalPhrases.txt",
     "STCharacters.txt",
     "TWVariants.txt",
     "TWVariantsPhrases.txt",
