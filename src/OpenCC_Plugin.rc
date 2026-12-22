@@ -50,12 +50,12 @@ BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
     IDS_STATUS_MESSAGE  "OpenCC Traditional (TW) to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "0.0.5.0"
+    IDS_PLUGIN_VERSION  "0.0.5.1"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,5,0
- PRODUCTVERSION 0,0,5,0
+ FILEVERSION 0,0,5,1
+ PRODUCTVERSION 0,0,5,1
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -68,12 +68,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional TW to Simplified)\0"
-            VALUE "FileVersion", "0.0.5.0\0"
+            VALUE "FileVersion", "0.0.5.1\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.5.0\0"
+            VALUE "ProductVersion", "0.0.5.1\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -110,12 +110,12 @@ BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
     IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional (TW)"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "0.0.5.0"
+    IDS_PLUGIN_VERSION  "0.0.5.1"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,5,0
- PRODUCTVERSION 0,0,5,0
+ FILEVERSION 0,0,5,1
+ PRODUCTVERSION 0,0,5,1
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -128,12 +128,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional TW)\0"
-            VALUE "FileVersion", "0.0.5.0\0"
+            VALUE "FileVersion", "0.0.5.1\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.5.0\0"
+            VALUE "ProductVersion", "0.0.5.1\0"
         END
     END
     BLOCK "VarFileInfo"

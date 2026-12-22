@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.5.0
+// Version: 0.0.5.1
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -48,8 +48,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.5.0";
-static constexpr const char*    kPluginVersionA = "0.0.5.0";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.5.1";
+static constexpr const char*    kPluginVersionA = "0.0.5.1";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 #ifdef OPENCC_MODE_T2S
 static constexpr const wchar_t* kRegValueCapsEnablesExt = L"CapsLockEnablesExt";
@@ -291,7 +291,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             SetWindowTextW(hDlg, title);
 
             const wchar_t* guideTC = kIsT2S
-                ? L"OpenCC Plugin v0.0.5.0 — 操作方式（點擊工具列按鈕）\r\n"
+                ? L"OpenCC Plugin v0.0.5.1 — 操作方式（點擊工具列按鈕）\r\n"
                   L"───────────────────────────────────────────────────\r\n"
                   L"• 直接點擊：執行 TW2S 繁簡轉換（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
                   L"• Ctrl + 點擊：啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）\r\n"
@@ -312,7 +312,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                   L"  • dict.txt.big：繁簡通用主詞庫（T2S 優先載入；缺則用 jieba.dict.utf8）\r\n"
                   L"  • hmm_model.utf8：未登錄詞 HMM 隱馬可夫模型\r\n"
                   L"  • user.dict.utf8：使用者自訂分詞詞典（永不過濾）"
-                : L"OpenCC Plugin v0.0.5.0 — 操作方式（點擊工具列按鈕）\r\n"
+                : L"OpenCC Plugin v0.0.5.1 — 操作方式（點擊工具列按鈕）\r\n"
                   L"───────────────────────────────────────────────────\r\n"
                   L"• 直接點擊：執行 S2TW 繁簡轉換（內建基準 + 較新官方覆寫 + 客製檔）\r\n"
                   L"• Ctrl + 點擊：啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）\r\n"
@@ -335,7 +335,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                   L"  • user.dict.utf8：使用者自訂分詞詞典（永不過濾）";
 
             const wchar_t* guideSC = kIsT2S
-                ? L"OpenCC Plugin v0.0.5.0 — 操作方式（点击工具栏按钮）\r\n"
+                ? L"OpenCC Plugin v0.0.5.1 — 操作方式（点击工具栏按钮）\r\n"
                   L"───────────────────────────────────────────────────\r\n"
                   L"• 直接点击：执行 TW2S 繁简转换（内置基准 + 较新官方覆盖 + 定制档）\r\n"
                   L"• Ctrl + 点击：启用官方标准结巴分词（需于 dictionary\\ 放置词库）\r\n"
@@ -356,7 +356,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                   L"  • dict.txt.big：繁简通用主词库（T2S 优先载入；缺则用 jieba.dict.utf8）\r\n"
                   L"  • hmm_model.utf8：未登录词 HMM 隐马尔可夫模型\r\n"
                   L"  • user.dict.utf8：用户自定义分词词典（永不过滤）"
-                : L"OpenCC Plugin v0.0.5.0 — 操作方式（点击工具栏按钮）\r\n"
+                : L"OpenCC Plugin v0.0.5.1 — 操作方式（点击工具栏按钮）\r\n"
                   L"───────────────────────────────────────────────────\r\n"
                   L"• 直接点击：执行 S2TW 繁简转换（内置基准 + 较新官方覆盖 + 定制档）\r\n"
                   L"• Ctrl + 点击：启用官方标准结巴分词（需于 dictionary\\ 放置词库）\r\n"
@@ -379,7 +379,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                   L"  • user.dict.utf8：用户自定义分词词典（永不过滤）";
 
             const wchar_t* guideEN = kIsT2S
-                ? L"OpenCC Plugin v0.0.5.0 — Usage Guide (Toolbar Click)\r\n"
+                ? L"OpenCC Plugin v0.0.5.1 — Usage Guide (Toolbar Click)\r\n"
                   L"───────────────────────────────────────────────────\r\n"
                   L"• Click: Execute TW2S conversion (built-in + newer official + custom dicts)\r\n"
                   L"• Ctrl + Click: Official cppjieba segmentation (requires dict in dictionary\\)\r\n"
@@ -400,7 +400,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                   L"  • dict.txt.big: Trad+Simp main dict (preferred for T2S)\r\n"
                   L"  • hmm_model.utf8: HMM model for OOV words\r\n"
                   L"  • user.dict.utf8: Custom user segmentation dict (never pruned)"
-                : L"OpenCC Plugin v0.0.5.0 — Usage Guide (Toolbar Click)\r\n"
+                : L"OpenCC Plugin v0.0.5.1 — Usage Guide (Toolbar Click)\r\n"
                   L"───────────────────────────────────────────────────\r\n"
                   L"• Click: Execute S2TW conversion (built-in + newer official + custom dicts)\r\n"
                   L"• Ctrl + Click: Official cppjieba segmentation (requires dict in dictionary\\)\r\n"
@@ -755,14 +755,18 @@ void RunPluginConversion(HWND hwndView) {
         }
 
         // 2. Inspect selection mode
-        const int rawSelType = Editor_GetSelType(hwndView);
-        const int baseSelType = rawSelType & SEL_TYPE_MASK;
-        const bool isMultiSel = ((rawSelType & SEL_TYPE_MULTI) != 0);
-        const bool isBoxSel = (baseSelType == SEL_TYPE_BOX);
-        const bool isCsvGridSel = (baseSelType == SEL_TYPE_CELL);
-        const bool isCsvDoc = (Editor_Info(hwndView, EI_GET_CSV, 0) != 0);
-        const int filterCount = Editor_GetFilter(hwndView, -1, nullptr, 0, nullptr, nullptr, nullptr, nullptr);
-        const bool isFilterMode = (filterCount > 0);
+        const int rawSelType     = Editor_GetSelType(hwndView);
+        const int rawSelTypeEx   = Editor_GetSelTypeEx(hwndView, TRUE);
+        const int baseSelType    = rawSelType & SEL_TYPE_MASK;
+        const int baseSelTypeEx  = rawSelTypeEx & SEL_TYPE_MASK;
+        const bool isMultiSel    = ((rawSelType & SEL_TYPE_MULTI) != 0);
+        const bool isBoxSel      = (baseSelType == SEL_TYPE_BOX);
+        const bool isCsvDoc      = (static_cast<int>(Editor_Info(hwndView, EI_GET_CSV, 0)) >= 0);
+        const bool isCsvCellMode = isCsvDoc && (Editor_Info(hwndView, EI_GET_CELL_MODE, 0) != 0);
+        bool isCsvGridSel        = (baseSelType == SEL_TYPE_CELL) ||
+                                   (isCsvCellMode && baseSelTypeEx == SEL_TYPE_CELL && baseSelType == SEL_TYPE_NONE);
+        const int filterCount    = Editor_GetFilter(hwndView, -1, nullptr, 0, nullptr, nullptr, nullptr, nullptr);
+        const bool isFilterMode  = (filterCount > 0);
 
         opencc_ee::U16Buffer inBuf;
         POINT_PTR ptTop = { 0, 0 }, ptBottom = { 0, 0 };
@@ -775,7 +779,11 @@ void RunPluginConversion(HWND hwndView) {
         if (selEmpty) {
             UINT_PTR probe = Editor_GetSelTextW(hwndView, 0, nullptr);
             if (probe > 1) {
-                isInlineCellBarFallback = true;
+                if (isCsvCellMode) {
+                    isCsvGridSel = true;
+                } else {
+                    isInlineCellBarFallback = true;
+                }
                 selEmpty = false;
             } else {
                 SNDMSG(hwndView, EE_EXEC_COMMAND, static_cast<WPARAM>(EEID_SELECT_WORD), 0);
@@ -817,26 +825,75 @@ void RunPluginConversion(HWND hwndView) {
                 Editor_GetSelStart(hwndView, POS_CELL_LOGICAL, &cStart);
                 Editor_GetSelEnd(hwndView, POS_CELL_LOGICAL, &cEnd);
 
-                INT_PTR cTopRow = std::min(cStart.y, cEnd.y);
+                if (cStart.x == cEnd.x && cStart.y == cEnd.y &&
+                    (cAnchor.x != cCaret.x || cAnchor.y != cCaret.y)) {
+                    cStart = cAnchor;
+                    cEnd = cCaret;
+                }
+
+                INT_PTR docLines = static_cast<INT_PTR>(Editor_GetLines(hwndView, POS_LOGICAL_W));
+                INT_PTR cTopRow = std::max<INT_PTR>(0, std::min(cStart.y, cEnd.y));
                 INT_PTR cBotRow = std::max(cStart.y, cEnd.y);
-                INT_PTR cTopCol = std::min(cStart.x, cEnd.x);
+                INT_PTR cTopCol = std::max<INT_PTR>(0, std::min(cStart.x, cEnd.x));
                 INT_PTR cBotCol = std::max(cStart.x, cEnd.x);
+                if (docLines > 0 && cBotRow >= docLines) {
+                    cBotRow = docLines - 1;
+                }
 
-                INT_PTR totalRows = cBotRow - cTopRow + 1;
-                INT_PTR totalCols = cBotCol - cTopCol + 1;
+                if (docLines <= 0 || cBotRow < cTopRow || cBotCol < cTopCol) {
+                    size_t len = ReadSelectionU16(hwndView, inBuf);
+                    if (len > 0) {
+                        auto res = engine->ConvertBuffer(inBuf.data(), len, threadCount);
+                        if (res.replaceCount > 0) {
+                            totalReplaced += res.replaceCount;
+                            Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
+                        }
+                    }
+                } else {
+                    INT_PTR totalRows = cBotRow - cTopRow + 1;
+                    INT_PTR totalCols = cBotCol - cTopCol + 1;
 
-                struct CsvBlock {
-                    bool isRegular;
-                    INT_PTR topRow;
-                    INT_PTR botRow;
-                };
-                std::vector<CsvBlock> blocks;
+                    struct CsvBlock {
+                        bool isRegular;
+                        INT_PTR topRow;
+                        INT_PTR botRow;
+                    };
+                    std::vector<CsvBlock> blocks;
 
-                auto convertBlockSurgical = [&](INT_PTR topRow, INT_PTR botRow) {
-                    std::vector<char16_t> cellBuf;
-                    for (INT_PTR r = topRow; r <= botRow; ++r) {
+                    std::vector<INT_PTR> visibleRowsInRange;
+                    bool hasVisibleRowsList = false;
+                    if (isFilterMode) {
+                        POINT_PTR cvAnchor = { 0, 0 }, cvCaret = { 0, 0 };
+                        POINT_PTR cvStart = { 0, 0 }, cvEnd = { 0, 0 };
+                        Editor_GetAnchorPos(hwndView, POS_CELL_VIEW, &cvAnchor);
+                        Editor_GetCaretPos(hwndView, POS_CELL_VIEW, &cvCaret);
+                        Editor_GetSelStart(hwndView, POS_CELL_VIEW, &cvStart);
+                        Editor_GetSelEnd(hwndView, POS_CELL_VIEW, &cvEnd);
+                        if (cvStart.x == cvEnd.x && cvStart.y == cvEnd.y &&
+                            (cvAnchor.x != cvCaret.x || cvAnchor.y != cvCaret.y)) {
+                            cvStart = cvAnchor;
+                            cvEnd = cvCaret;
+                        }
+                        INT_PTR cvTop = std::max<INT_PTR>(0, std::min(cvStart.y, cvEnd.y));
+                        INT_PTR cvBot = std::max(cvStart.y, cvEnd.y);
+                        INT_PTR viewLines = static_cast<INT_PTR>(Editor_GetLines(hwndView, POS_VIEW));
+                        if (viewLines > 0 && cvBot >= viewLines) cvBot = viewLines - 1;
+                        INT_PTR lastYLog = -1;
+                        for (INT_PTR vy = cvTop; vy <= cvBot; ++vy) {
+                            POINT_PTR pv0 = { 0, vy }, pl0 = { 0, 0 };
+                            Editor_ViewToLogical(hwndView, &pv0, &pl0);
+                            if (pl0.y == lastYLog) continue;
+                            lastYLog = pl0.y;
+                            if (pl0.y >= cTopRow && pl0.y <= cBotRow) {
+                                visibleRowsInRange.push_back(pl0.y);
+                            }
+                        }
+                        hasVisibleRowsList = true;
+                    }
+
+                    auto convertRowSurgical = [&](INT_PTR r, std::vector<char16_t>& cellBuf) {
                         INT_PTR nCols = GetRowColCount(hwndView, static_cast<UINT_PTR>(r));
-                        if (nCols <= cTopCol) continue;
+                        if (nCols <= cTopCol) return;
                         INT_PTR maxC = std::min<INT_PTR>(cBotCol, nCols - 1);
                         for (INT_PTR c = cTopCol; c <= maxC; ++c) {
                             size_t cLen = ReadCellU16(hwndView, static_cast<UINT_PTR>(r), static_cast<int>(c), cellBuf);
@@ -852,69 +909,88 @@ void RunPluginConversion(HWND hwndView) {
                                 Editor_SetCell(hwndView, &sci, reinterpret_cast<LPCWSTR>(res.output.data()));
                             }
                         }
-                    }
-                };
+                    };
 
-                if (totalRows * totalCols <= 4096) {
-                    blocks.push_back({ false, cTopRow, cBotRow });
-                } else {
-                    bool curRegular = (GetRowColCount(hwndView, static_cast<UINT_PTR>(cTopRow)) > cBotCol);
-                    INT_PTR blkStart = cTopRow;
-                    for (INT_PTR r = cTopRow + 1; r <= cBotRow; ++r) {
-                        bool isReg = (GetRowColCount(hwndView, static_cast<UINT_PTR>(r)) > cBotCol);
-                        if (isReg != curRegular) {
-                            blocks.push_back({ curRegular, blkStart, r - 1 });
-                            curRegular = isReg;
-                            blkStart = r;
-                        }
-                    }
-                    blocks.push_back({ curRegular, blkStart, cBotRow });
-                }
-
-                for (size_t bi = blocks.size(); bi-- > 0;) {
-                    const CsvBlock& blk = blocks[bi];
-                    if (!blk.isRegular) {
-                        convertBlockSurgical(blk.topRow, blk.botRow);
-                        continue;
-                    }
-                    POINT_PTR pA = { cTopCol, blk.topRow };
-                    POINT_PTR pB = { cBotCol, blk.botRow };
-                    Editor_SetAnchorPos(hwndView, POS_CELL_LOGICAL, &pA);
-                    Editor_SetCaretPosEx(hwndView, POS_CELL_LOGICAL, &pB, TRUE);
-                    size_t len = ReadSelectionU16(hwndView, inBuf);
-                    if (len == 0) continue;
-
-                    size_t expectedLines = static_cast<size_t>(blk.botRow - blk.topRow + 1);
-                    if (CountBufferLines(inBuf.data(), len) != expectedLines) {
-                        // Embedded newline inside a quoted cell -> fall back to surgical cell writes
-                        convertBlockSurgical(blk.topRow, blk.botRow);
-                        continue;
-                    }
-
-                    bool srcTrailNl = EndsWithNewline(inBuf.data(), len);
-                    auto res = engine->ConvertBuffer(inBuf.data(), len, threadCount);
-                    if (res.replaceCount > 0) {
-                        totalReplaced += res.replaceCount;
-                        bool dstTrailNl = EndsWithNewline(res.output.data(), res.outLen);
-                        if (srcTrailNl && !dstTrailNl) {
-                            std::wstring fixed(reinterpret_cast<const wchar_t*>(res.output.data()), res.outLen);
-                            fixed.push_back(L'\n');
-                            Editor_InsertW(hwndView, fixed.c_str(), false);
-                        } else if (!srcTrailNl && dstTrailNl) {
-                            size_t trimLen = res.outLen;
-                            while (trimLen > 0 && (res.output[trimLen - 1] == u'\n' || res.output[trimLen - 1] == u'\r')) {
-                                --trimLen;
+                    auto convertBlockSurgical = [&](INT_PTR topRow, INT_PTR botRow) {
+                        std::vector<char16_t> cellBuf;
+                        if (hasVisibleRowsList) {
+                            for (INT_PTR r : visibleRowsInRange) {
+                                if (r >= topRow && r <= botRow) {
+                                    convertRowSurgical(r, cellBuf);
+                                }
                             }
-                            res.output[trimLen] = 0;
-                            Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
                         } else {
-                            Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
+                            for (INT_PTR r = topRow; r <= botRow; ++r) {
+                                convertRowSurgical(r, cellBuf);
+                            }
+                        }
+                    };
+
+                    if (isFilterMode || totalRows * totalCols <= 4096) {
+                        blocks.push_back({ false, cTopRow, cBotRow });
+                    } else {
+                        bool curRegular = (GetRowColCount(hwndView, static_cast<UINT_PTR>(cTopRow)) > cBotCol);
+                        INT_PTR blkStart = cTopRow;
+                        for (INT_PTR r = cTopRow + 1; r <= cBotRow; ++r) {
+                            bool isReg = (GetRowColCount(hwndView, static_cast<UINT_PTR>(r)) > cBotCol);
+                            if (isReg != curRegular) {
+                                blocks.push_back({ curRegular, blkStart, r - 1 });
+                                curRegular = isReg;
+                                blkStart = r;
+                            }
+                        }
+                        blocks.push_back({ curRegular, blkStart, cBotRow });
+                    }
+
+                    for (size_t bi = blocks.size(); bi-- > 0;) {
+                        const CsvBlock& blk = blocks[bi];
+                        if (!blk.isRegular) {
+                            convertBlockSurgical(blk.topRow, blk.botRow);
+                            continue;
+                        }
+                        POINT_PTR pA = { cTopCol, blk.topRow };
+                        POINT_PTR pB = { cBotCol, blk.botRow };
+                        Editor_SetAnchorPos(hwndView, POS_CELL_LOGICAL, &pA);
+                        Editor_SetCaretPosEx(hwndView, POS_CELL_LOGICAL, &pB, TRUE);
+                        size_t len = ReadSelectionU16(hwndView, inBuf);
+                        if (len == 0) continue;
+
+                        size_t expectedLines = static_cast<size_t>(blk.botRow - blk.topRow + 1);
+                        if (CountBufferLines(inBuf.data(), len) != expectedLines) {
+                            // Embedded newline inside a quoted cell -> fall back to surgical cell writes
+                            convertBlockSurgical(blk.topRow, blk.botRow);
+                            continue;
+                        }
+
+                        bool srcTrailNl = EndsWithNewline(inBuf.data(), len);
+                        auto res = engine->ConvertBuffer(inBuf.data(), len, threadCount);
+                        if (res.replaceCount > 0) {
+                            totalReplaced += res.replaceCount;
+                            bool dstTrailNl = EndsWithNewline(res.output.data(), res.outLen);
+                            if (srcTrailNl && !dstTrailNl) {
+                                std::wstring fixed(reinterpret_cast<const wchar_t*>(res.output.data()), res.outLen);
+                                fixed.push_back(L'\n');
+                                Editor_InsertW(hwndView, fixed.c_str(), false);
+                            } else if (!srcTrailNl && dstTrailNl) {
+                                size_t trimLen = res.outLen;
+                                while (trimLen > 0 && (res.output[trimLen - 1] == u'\n' || res.output[trimLen - 1] == u'\r')) {
+                                    --trimLen;
+                                }
+                                res.output[trimLen] = 0;
+                                Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
+                            } else {
+                                Editor_InsertW(hwndView, reinterpret_cast<LPCWSTR>(res.output.data()), false);
+                            }
                         }
                     }
-                }
 
-                Editor_SetAnchorPos(hwndView, POS_CELL_LOGICAL, &cAnchor);
-                Editor_SetCaretPosEx(hwndView, POS_CELL_LOGICAL, &cCaret, TRUE);
+                    if (cAnchor.x == cCaret.x && cAnchor.y == cCaret.y) {
+                        Editor_SetCaretPosEx(hwndView, POS_CELL_LOGICAL, &cCaret, FALSE);
+                    } else {
+                        Editor_SetAnchorPos(hwndView, POS_CELL_LOGICAL, &cAnchor);
+                        Editor_SetCaretPosEx(hwndView, POS_CELL_LOGICAL, &cCaret, TRUE);
+                    }
+                }
             }
             else if (isInlineCellBarFallback && !isMultiSel && !isBoxSel) {
                 size_t len = ReadSelectionU16(hwndView, inBuf);
