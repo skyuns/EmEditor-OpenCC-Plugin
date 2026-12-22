@@ -1,6 +1,6 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.0**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.1**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁轉簡）與 `OpenCC_S2T.dll`（簡轉繁），無需安裝任何 `.jsee` 巨集或額外執行環境。
@@ -30,6 +30,7 @@
 | 結巴分詞與HMM模型 | ✅ 支援 | ✅ 支援 | ❌ 不支援 |
 | 顯示結巴分詞結果 | ✅ 支援 | ❌ 不支援 | ❌ 不支援 |
 | CJK 相容字處理 | ✅ 支援 | ✅ 支援 | ❌ 不支援 |
+| 客製化詞庫 | ✅ 支援 | ✅ 支援 | ❌ 不支援 |
 | 客製化語法、視界、詞彙邏輯 | ✅ 支援 | ❌ 不支援 | ❌ 不支援 |
 | 模擬模式 | ✅ 支援 | ❌ 不支援 | ❌ 不支援 |
 
@@ -79,10 +80,10 @@ EmEditor\PlugIns\
     ├── CJK_Compatibility_Ideographs.txt       # CJK 相容漢字正規化表（只要存在即覆寫）
     │
     │  ── 客製化詞庫（預設關閉；需於外掛屬性勾選「啟用客製化詞庫」才會讀取）──
-    ├── T2SrawPhraseExpandedData.txt           # 繁轉簡自訂擴充短語
-    ├── T2SrawExceptionData.txt                # 繁轉簡最高優先例外覆寫
-    ├── S2TrawPhraseExpandedData.txt           # 簡轉繁自訂擴充短語
-    ├── S2TrawExceptionData.txt                # 簡轉繁最高優先例外覆寫
+    ├── T2SrawPhraseExpandedData.txt           # 繁轉簡自訂擴充短語 (相當於巨集版區塊 B)
+    ├── T2SrawExceptionData.txt                # 繁轉簡最高優先例外覆寫 (相當於巨集版區塊 E)
+    ├── S2TrawPhraseExpandedData.txt           # 簡轉繁自訂擴充短語 (相當於巨集版區塊 B)
+    ├── S2TrawExceptionData.txt                # 簡轉繁最高優先例外覆寫 (相當於巨集版區塊 E)
     │
     │  ── 結巴分詞詞庫（不包進 DLL；按 Ctrl + 點擊時啟用）──
     ├── dict.txt.big                           # 繁簡通用主詞庫（T2S 優先載入；缺則改讀 jieba.dict.utf8）
