@@ -41,7 +41,6 @@
 #endif
 
 #include "Compat_Table.hpp"
-#include "TinyInflate.hpp"
 #include "ScriptFilter_Table.hpp"
 
 namespace opencc_ee {
@@ -747,10 +746,7 @@ public:
                 }
             }
             if (builtinPtr && builtinLen > 0) {
-                std::string decompressed;
-                if (DecompressZDict(builtinPtr, builtinLen, decompressed)) {
-                    return Utf8ToUtf16(decompressed.data(), decompressed.size());
-                }
+                return Utf8ToUtf16(builtinPtr, builtinLen);
             }
             return u"";
         };

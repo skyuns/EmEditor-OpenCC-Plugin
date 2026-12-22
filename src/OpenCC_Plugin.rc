@@ -63,23 +63,23 @@ END
 IDB_ICON_16 BITMAP "icon_t2s_16.bmp"
 IDB_ICON_24 BITMAP "icon_t2s_24.bmp"
 
-IDR_DICT_PHRASES            RCDATA "gen_dicts/TSPhrases.zdict"
-IDR_DICT_CHARS              RCDATA "gen_dicts/TSCharacters.zdict"
-IDR_DICT_TW_VAR             RCDATA "gen_dicts/TWVariants.zdict"
-IDR_DICT_TW_VAR_REV_PHRASES RCDATA "gen_dicts/TWVariantsRevPhrases.zdict"
-IDR_DICT_TW_PHRASES_REV     RCDATA "gen_dicts/TWPhrasesRev.zdict"
+IDR_DICT_PHRASES            RCDATA "../dict_builtin/TSPhrases.txt"
+IDR_DICT_CHARS              RCDATA "../dict_builtin/TSCharacters.txt"
+IDR_DICT_TW_VAR             RCDATA "../dict_builtin/TWVariants.txt"
+IDR_DICT_TW_VAR_REV_PHRASES RCDATA "../dict_builtin/TWVariantsRevPhrases.txt"
+IDR_DICT_TW_PHRASES_REV     RCDATA "../dict_builtin/TWPhrasesRev.txt"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
     IDS_STATUS_MESSAGE  "OpenCC Traditional (TW) to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "0.0.6.2"
+    IDS_PLUGIN_VERSION  "0.0.6.3"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,6,2
- PRODUCTVERSION 0,0,6,2
+ FILEVERSION 0,0,6,3
+ PRODUCTVERSION 0,0,6,3
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -92,12 +92,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional TW to Simplified)\0"
-            VALUE "FileVersion", "0.0.6.2\0"
+            VALUE "FileVersion", "0.0.6.3\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.6.2\0"
+            VALUE "ProductVersion", "0.0.6.3\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -129,24 +129,24 @@ END
 IDB_ICON_16 BITMAP "icon_s2t_16.bmp"
 IDB_ICON_24 BITMAP "icon_s2t_24.bmp"
 
-IDR_DICT_PHRASES        RCDATA "gen_dicts/STPhrases.zdict"
-IDR_DICT_ST_REGIONAL    RCDATA "gen_dicts/STPhrases_GeneratedFromRegionalPhrases.zdict"
-IDR_DICT_CHARS          RCDATA "gen_dicts/STCharacters.zdict"
-IDR_DICT_TW_VAR         RCDATA "gen_dicts/TWVariants.zdict"
-IDR_DICT_TW_VAR_PHRASES RCDATA "gen_dicts/TWVariantsPhrases.zdict"
-IDR_DICT_TW_PHRASES     RCDATA "gen_dicts/TWPhrases.zdict"
+IDR_DICT_PHRASES        RCDATA "../dict_builtin/STPhrases.txt"
+IDR_DICT_ST_REGIONAL    RCDATA "../dict_builtin/STPhrases_GeneratedFromRegionalPhrases.txt"
+IDR_DICT_CHARS          RCDATA "../dict_builtin/STCharacters.txt"
+IDR_DICT_TW_VAR         RCDATA "../dict_builtin/TWVariants.txt"
+IDR_DICT_TW_VAR_PHRASES RCDATA "../dict_builtin/TWVariantsPhrases.txt"
+IDR_DICT_TW_PHRASES     RCDATA "../dict_builtin/TWPhrases.txt"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
     IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional (TW)"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "0.0.6.2"
+    IDS_PLUGIN_VERSION  "0.0.6.3"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,6,2
- PRODUCTVERSION 0,0,6,2
+ FILEVERSION 0,0,6,3
+ PRODUCTVERSION 0,0,6,3
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -159,12 +159,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional TW)\0"
-            VALUE "FileVersion", "0.0.6.2\0"
+            VALUE "FileVersion", "0.0.6.3\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.6.2\0"
+            VALUE "ProductVersion", "0.0.6.3\0"
         END
     END
     BLOCK "VarFileInfo"

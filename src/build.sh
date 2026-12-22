@@ -4,9 +4,6 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-echo "=== Packing built-in OpenCC dictionaries (OZ01 raw DEFLATE) ==="
-python3 pack_dicts.py
-
 build_one() {
     local MODE="$1"
     local OUT_DLL="$2"
