@@ -609,6 +609,7 @@ struct EngineConfig {
     bool isShift = false;    // Shift: pure standard OpenCC (skip custom expansion/exception files)
     bool wantJieba = false;  // Ctrl: enable Jieba if dictionary/dict.txt.big or jieba.dict.utf8 exists
     bool charactersExt = false; // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
+    bool normalizeCompat = true; // CJK Compatibility Ideographs normalization (official default: true)
     int threadCount = 4;
     std::u16string dictDir;
     uint64_t dllMtime = 0;
@@ -620,6 +621,7 @@ struct EngineConfig {
                (isShift ? "|S1" : "|S0") +
                (wantJieba ? "|J1" : "|J0") +
                (charactersExt ? "|E1" : "|E0") +
+               (normalizeCompat ? "|C1" : "|C0") +
                "|" + Utf16ToUtf8(dictDir.data(), dictDir.size());
     }
 };
@@ -692,26 +694,28 @@ public:
         compatBmp_.assign(65536, 0u);
         compatP2_.assign(1024, 0u);
         hasCompatP2_ = false;
-        for (size_t i = 0; i < opencc_compat::kBmpCompat_LEN; ++i) {
-            uint32_t v = opencc_compat::kBmpCompat[i];
-            if (v) compatBmp_[opencc_compat::kBmpCompat_BASE + i] = v;
-        }
-        for (size_t i = 0; i < opencc_compat::kP2Compat_LEN; ++i) {
-            uint32_t v = opencc_compat::kP2Compat[i];
-            if (v) {
-                compatP2_[i] = v;
-                hasCompatP2_ = true;
+        if (cfg_.normalizeCompat) {
+            for (size_t i = 0; i < opencc_compat::kBmpCompat_LEN; ++i) {
+                uint32_t v = opencc_compat::kBmpCompat[i];
+                if (v) compatBmp_[opencc_compat::kBmpCompat_BASE + i] = v;
             }
-        }
-        if (!cfg_.dictDir.empty()) {
-            std::u16string compatExtPath = JoinPath(cfg_.dictDir, u"CJK_Compatibility_Ideographs.txt");
-            uint64_t mt = 0;
-            bool exists = FileExistsAndTime(compatExtPath, mt);
-            watchedFiles.emplace_back(compatExtPath, exists ? mt : 0);
-            if (exists) {
-                std::u16string rawCompat;
-                if (ReadUtf8FileToUtf16(compatExtPath, rawCompat)) {
-                    ParseCompatOverride(rawCompat);
+            for (size_t i = 0; i < opencc_compat::kP2Compat_LEN; ++i) {
+                uint32_t v = opencc_compat::kP2Compat[i];
+                if (v) {
+                    compatP2_[i] = v;
+                    hasCompatP2_ = true;
+                }
+            }
+            if (!cfg_.dictDir.empty()) {
+                std::u16string compatExtPath = JoinPath(cfg_.dictDir, u"CJK_Compatibility_Ideographs.txt");
+                uint64_t mt = 0;
+                bool exists = FileExistsAndTime(compatExtPath, mt);
+                watchedFiles.emplace_back(compatExtPath, exists ? mt : 0);
+                if (exists) {
+                    std::u16string rawCompat;
+                    if (ReadUtf8FileToUtf16(compatExtPath, rawCompat)) {
+                        ParseCompatOverride(rawCompat);
+                    }
                 }
             }
         }
