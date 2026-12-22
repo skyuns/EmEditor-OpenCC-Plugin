@@ -1,6 +1,6 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.4.0**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.5.0**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁(台)轉簡）與 `OpenCC_S2T.dll`（簡轉繁(台)），無需安裝任何 `.jsee` 巨集或額外執行環境。
@@ -9,8 +9,9 @@
   - 保留所有多字同形防護詞（如 `一出生`、`乾坤`、`撲棱`），避免拆詞過度轉換。
   - `OpenCC_S2T.dll` 內建 `STPhrases_GeneratedFromRegionalPhrases.txt`（區域詞衍生防護短語，如 `方便面 → 方便麪`）與 `TWVariantsPhrases.txt` 單趟簡體投影（如 `扑棱 → 撲棱`）。
   - `OpenCC_T2S.dll` 的擴充字（`TSCharactersExt`）預設關閉（與官方一致），可透過 `Caps Lock` 切換或於外掛屬性反轉邏輯。
+  - 兩顆 DLL 皆提供獨立保存的「CJK 相容漢字正規化」屬性開關（預設開啟，對齊官方 OpenCC）；關閉時狀態列會加註 `略過相容字`。
 - **高速原生多執行緒引擎**：單趟預合併 L2/L1 扁平表 + Arena Trie、無歸零平行輸出緩衝、ASCII／標點 4 字元批次跳躍、以及結巴 `dict.txt.big` 異體詞條無損剪枝加速（權重與官方完全一致）。
-- **完整選取模式與游標保持**：支援標準選取（小檔與 1GB+ 大檔）、多段選取（`Ctrl`）、垂直框選（`Alt`）、篩選模式與 CSV 儲存格模式，轉換後維持原始選取範圍與游標方向。
+- **完整選取模式與游標保持**：支援標準選取（小檔與 1GB+ 大檔，無硬性字數上限，最外層具備記憶體不足防護）、多段選取（`Ctrl`）、垂直框選（`Alt`）、篩選模式（精確邏輯座標對應）與不規則 CSV 儲存格模式（含上方儲存格工具列重繪與選取保留），轉換後維持原始選取範圍與游標方向。
 
 ## 操作方式（點擊工具列按鈕）
 | 按鍵組合 | 行為 |
@@ -54,10 +55,10 @@ EmEditor\PlugIns\
     └── user.dict.utf8                         # 使用者自訂分詞詞典（永不過濾）
 ```
 
-> 外掛屬性對話框（「工具 → 外掛程式 → 自訂外掛程式 → 屬性」）亦提供完整操作與檔案用途說明；`OpenCC_T2S.dll` 另有 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
+> 外掛屬性對話框（「工具 → 外掛程式 → 自訂外掛程式 → 屬性」）亦提供完整操作與檔案用途說明；兩顆 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」開關（預設開啟），`OpenCC_T2S.dll` 另有 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
 
 ## 建置方式
-- **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions 自動執行 `src/pack_dicts.py` 壓縮詞庫，並以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
+- **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions（手動 `workflow_dispatch` 觸發）執行 `src/pack_dicts.py` 壓縮詞庫，並以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
   - 若極少數全新 Windows 環境缺少執行庫，請安裝 [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
 - **Linux MinGW-w64 交叉編譯驗證**：執行 `src/build.sh`。
 
