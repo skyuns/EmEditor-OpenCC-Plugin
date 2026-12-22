@@ -16,6 +16,14 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Pack built-in dictionaries (OZ01 raw DEFLATE)
+        run: python src/pack_dicts.py
+
       - name: Setup MSVC x64 developer command prompt
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -25,21 +33,21 @@ jobs:
         working-directory: src
         shell: cmd
         run: |
-          rc.exe /nologo /DOPENCC_MODE_T2S /fo OpenCC_T2S.res OpenCC_Plugin.rc
+          rc.exe /nologo /c 65001 /DOPENCC_MODE_T2S /fo OpenCC_T2S.res OpenCC_Plugin.rc
           cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /GL /W3 /LD ^
             /DWIN32 /DNDEBUG /D_WINDOWS /D_USRDLL /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /DOPENCC_MODE_T2S ^
             OpenCC_Plugin.cpp OpenCC_T2S.res ^
-            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_T2S.dll user32.lib kernel32.lib
+            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_T2S.dll user32.lib kernel32.lib advapi32.lib
 
       - name: Build OpenCC_S2T.dll (MSVC /O2 /MD /GL /LTCG)
         working-directory: src
         shell: cmd
         run: |
-          rc.exe /nologo /DOPENCC_MODE_S2T /fo OpenCC_S2T.res OpenCC_Plugin.rc
+          rc.exe /nologo /c 65001 /DOPENCC_MODE_S2T /fo OpenCC_S2T.res OpenCC_Plugin.rc
           cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /GL /W3 /LD ^
             /DWIN32 /DNDEBUG /D_WINDOWS /D_USRDLL /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /DOPENCC_MODE_S2T ^
             OpenCC_Plugin.cpp OpenCC_S2T.res ^
-            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_S2T.dll user32.lib kernel32.lib
+            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_S2T.dll user32.lib kernel32.lib advapi32.lib
 
       - name: Verify exports, dependencies, and SHA-256
         shell: pwsh
