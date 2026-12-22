@@ -1,6 +1,6 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.1**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.2**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁轉簡）與 `OpenCC_S2T.dll`（簡轉繁），無需安裝任何 `.jsee` 巨集或額外執行環境。
@@ -85,14 +85,14 @@ EmEditor\PlugIns\
     ├── S2TrawPhraseExpandedData.txt           # 簡轉繁自訂擴充短語 (相當於巨集版區塊 B)
     ├── S2TrawExceptionData.txt                # 簡轉繁最高優先例外覆寫 (相當於巨集版區塊 E)
     │
-    │  ── 結巴分詞詞庫（不包進 DLL；按 Ctrl + 點擊時啟用）──
-    ├── dict.txt.big                           # 繁簡通用主詞庫（T2S 優先載入；缺則改讀 jieba.dict.utf8）
-    ├── jieba.dict.utf8                        # 簡體主詞庫（S2T 優先載入；缺則改讀 dict.txt.big）
+    │  ── 結巴分詞詞庫（未包進 DLL；按 Ctrl + 點擊時啟用）──
+    ├── dict.txt.big                           # 繁簡通用主詞庫（建議 T2S 優先載入；來源: github.com/fxsjy/jieba）
+    ├── jieba.dict.utf8                        # 簡體主詞庫（預設載入；缺則改讀 dict.txt.big）
     ├── hmm_model.utf8                         # 未登錄詞 HMM 隱馬可夫模型
     └── user.dict.utf8                         # 使用者自訂分詞詞典（永不過濾）
 ```
 
-> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）亦提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，`OpenCC_T2S.dll` 另有 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
+> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）亦提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，`OpenCC_T2S.dll` 另有「優先載入 dict.txt.big 繁簡通用結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
 
 ## 建置方式
 - **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions（手動 `workflow_dispatch` 觸發）執行 `src/pack_dicts.py` 壓縮詞庫，並以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
