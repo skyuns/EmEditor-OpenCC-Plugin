@@ -1,16 +1,16 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.2**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.3**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁轉簡）與 `OpenCC_S2T.dll`（簡轉繁），無需安裝任何 `.jsee` 巨集或額外執行環境。
-- **緊湊內嵌與壓縮詞庫**：內建官方 OpenCC 基準詞庫（含 `TWPhrases.txt` / `TWPhrasesRev.txt`，以 `OZ01` raw-DEFLATE 壓縮 + CRC-32 校驗）與緊湊 CJK 相容漢字正規化表，預設不需任何外部檔案即可直接運作。
+- **內嵌明文基準詞庫**：直接以明文 UTF-8 內建官方 OpenCC 基準詞庫（含 `TWPhrases.txt` / `TWPhrasesRev.txt`）與緊湊 CJK 相容漢字正規化表，降低高熵值壓縮資源造成的防毒誤報機率並省去解壓開銷，預設不需任何外部檔案即可直接運作。
 - **完整對齊官方 OpenCC 邏輯**：
   - 保留所有多字同形防護詞（如 `一出生`、`乾坤`、`撲棱`），避免拆詞過度轉換。
-  - `OpenCC_S2T.dll` 內建 `STPhrases_GeneratedFromRegionalPhrases.txt`（區域詞衍生防護短語，如 `方便面 → 方便麪`）與 `TWVariantsPhrases.txt` 單趟簡體投影（如 `扑棱 → 撲棱`）。
+  - `OpenCC_S2T.dll` 簡轉繁內建 `STPhrases_GeneratedFromRegionalPhrases.txt`（區域詞衍生防護短語，如 `方便面 → 方便麪`）與 `TWVariantsPhrases.txt` 單趟簡體投影（如 `扑棱 → 撲棱`）。
   - 支援 **`Shift` + 點擊** 轉換地域用詞（`S2TWP` / `TW2SP`，內建 `TWPhrases.txt` / `TWPhrasesRev.txt`）；若同時按住 `Alt`，則由 **`Alt` 優先**略過台灣字形與地域用詞。
   - 支援英文字母開頭地域詞（如 `B超 → 超音波`、`U盤 → 隨身碟`、`SQL注入 → SQL隱碼攻擊`、`A肝 → 甲肝`、`BMW集團 → 宝马集团`），於 FMM 與結巴模式皆可完整轉換。
-  - `OpenCC_T2S.dll` 的擴充字（`TSCharactersExt`）預設關閉（與官方一致），可透過 `Caps Lock` 切換或於外掛屬性反轉邏輯。
+  - `OpenCC_T2S.dll` 繁轉簡的擴充字（`TSCharactersExt`，`@tofu-risk` 缺字風險字）預設關閉（與官方 CLI 一致），可透過 `Caps Lock` 切換或於外掛屬性反轉邏輯。
   - 兩個 DLL 皆提供獨立保存的「CJK 相容漢字正規化」開關（預設開啟，關閉時狀態列加註 `略過相容字`）與「啟用客製化詞庫」開關（預設關閉，實際載入外部客製檔時狀態列加註 `客製`）。
 - **高速原生多執行緒引擎**：單趟預合併 L2/L1 扁平表 + Arena Trie、無歸零平行輸出緩衝、ASCII／標點 4 字元批次跳躍、以及結巴 `dict.txt.big` 異體詞條無損剪枝加速（權重與官方完全一致）。
 - **完整選取模式與游標保持**：支援標準選取（小檔與 1GB+ 大檔，無硬性字數上限，最外層具備記憶體不足防護）、多段選取（`Ctrl`）、垂直框選（`Alt`）、篩選模式（精確邏輯座標對應）與不規則 CSV 儲存格模式（含上方儲存格工具列重繪與選取保留），轉換後維持原始選取範圍與游標方向。
@@ -95,8 +95,8 @@ EmEditor\PlugIns\
 > 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）亦提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，`OpenCC_T2S.dll` 另有「優先載入 dict.txt.big 繁簡通用結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
 
 ## 建置方式
-- **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions（手動 `workflow_dispatch` 觸發）執行 `src/pack_dicts.py` 壓縮詞庫，並以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
-  - 若極少數全新 Windows 環境缺少執行庫，請安裝 [Microsoft Visual C++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)。
+- **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions（手動 `workflow_dispatch` 觸發）以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
+  - 若極少數全新 Windows 環境缺少執行庫，請安裝 Microsoft Visual C++ 2015–2022 Redistributable (x64)。
 - **Linux MinGW-w64 交叉編譯驗證**：執行 `src/build.sh`。
 
 ## 後記
@@ -106,7 +106,7 @@ EmEditor\PlugIns\
 
 所有的程式碼完全由 Gemini Neon 撰寫，不像巨集版的 JSEE 和 C#，我還看了、修了一部分程式碼。
 
-技術面上，這個外掛徹底取代了過去「JSEE 巨集 + PowerShell/C# + 剪貼簿」的橋接流程，改以純原生 C++17 與 EmEditor Plug-in SDK v26.5.0 直接讀寫記憶體並多執行緒處理（實測 1GB UTF-16LE 大檔約 2.4–2.7 秒即可完成轉換）。同時透過 `OZ01` raw-DEFLATE 壓縮與 CRC-32 校驗，將官方 `BYVoid/OpenCC` 基準詞庫（含 `STPhrases_GeneratedFromRegionalPhrases.txt`、`TWPhrases.txt`、`TWPhrasesRev.txt` 與多字同形防護詞）及緊湊型 CJK 相容漢字表直接內嵌進 DLL，通過全部 60,321 筆官方詞條驗證，並仍保留 `dictionary/` 外部覆寫與結巴分詞的彈性。
+技術面上，這個外掛徹底取代了過去「JSEE 巨集 + PowerShell/C# + 剪貼簿」的橋接流程，改以純原生 C++17 與 EmEditor Plug-in SDK v26.5.0 直接讀寫記憶體並多執行緒處理（實測 1GB 文字檔約 1.7–2.8 秒即可完成轉換，自動保留 2 執行緒給系統備用）。同時直接以明文 UTF-8 將官方 `BYVoid/OpenCC` 基準詞庫（含 `STPhrases_GeneratedFromRegionalPhrases.txt`、`TWPhrases.txt`、`TWPhrasesRev.txt` 與多字同形防護詞）及緊湊型 CJK 相容漢字表內嵌進 DLL，通過全部 60,321 筆官方詞條驗證，並仍保留 `dictionary/` 外部覆寫與結巴分詞的彈性。
 
 發行建置改由 GitHub Actions 以 Windows MSVC x64（`/O2 /MD /GL /LTCG`）編譯並設定中性語言資訊，讓 DLL 體積精簡、相容性佳，也大幅降低防毒軟體誤報機率。
 
