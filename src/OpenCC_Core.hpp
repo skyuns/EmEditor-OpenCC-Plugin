@@ -17,7 +17,6 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
-#include <deque>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -42,6 +41,7 @@
 #endif
 
 #include "Compat_Table.hpp"
+#include "TinyInflate.hpp"
 
 namespace opencc_ee {
 
@@ -373,7 +373,7 @@ struct TrieNode {
 
     // Inline compact child storage: 0 -> 1 -> 4 -> open-addressed hash table
     uint8_t mode = 0; // 0=empty, 1=single, 2=small4, 3=hash
-    uint8_t count = 0;
+    uint32_t count = 0; // uint32_t prevents wraparound at 256 children on large Jieba dicts
     char16_t singleKey = 0;
     TrieNode* singleNode = nullptr;
     ChildEntry* ptr = nullptr;
@@ -396,7 +396,7 @@ struct TrieNode {
         if (mode == 1) return (singleKey == key) ? singleNode : nullptr;
         if (mode == 2) {
             const ChildEntry* tbl = ptr;
-            uint8_t cnt = count;
+            uint32_t cnt = count;
             if (tbl[0].key == key) return tbl[0].node;
             if (cnt > 1 && tbl[1].key == key) return tbl[1].node;
             if (cnt > 2 && tbl[2].key == key) return tbl[2].node;
@@ -413,31 +413,57 @@ struct TrieNode {
 
 class TrieArena {
 public:
+    static constexpr size_t kNodeSlabSize  = 8192;
+    static constexpr size_t kEntrySlabSize = 16384;
+    static constexpr size_t kCharSlabSize  = 65536;
+
+    TrieArena() = default;
+    TrieArena(const TrieArena&) = delete;
+    TrieArena& operator=(const TrieArena&) = delete;
+    TrieArena(TrieArena&&) = default;
+    TrieArena& operator=(TrieArena&&) = default;
+
     TrieNode* AllocNode() {
-        nodeBlocks_.emplace_back();
-        TrieNode* n = &nodeBlocks_.back();
-        return n;
+        if (nodeSlabs_.empty() || nodeUsed_ >= kNodeSlabSize) {
+            nodeSlabs_.emplace_back(new TrieNode[kNodeSlabSize]());
+            nodeUsed_ = 0;
+        }
+        return &nodeSlabs_.back()[nodeUsed_++];
     }
 
     const char16_t* StoreString(const std::u16string& s) {
         if (s.empty()) return u"";
         size_t need = s.size() + 1;
-        if (charPools_.empty() || charPools_.back().used + need > charPools_.back().buf.size()) {
-            size_t cap = std::max<size_t>(need, 65536);
-            charPools_.emplace_back();
-            charPools_.back().buf.resize(cap);
+        char16_t* dst = nullptr;
+        if (need > kCharSlabSize) {
+            largeCharBlocks_.emplace_back(new char16_t[need]);
+            dst = largeCharBlocks_.back().get();
+        } else {
+            if (charSlabs_.empty() || need > kCharSlabSize - charUsed_) {
+                charSlabs_.emplace_back(new char16_t[kCharSlabSize]);
+                charUsed_ = 0;
+            }
+            dst = charSlabs_.back().get() + charUsed_;
+            charUsed_ += need;
         }
-        CharPool& cp = charPools_.back();
-        char16_t* dst = cp.buf.data() + cp.used;
         std::memcpy(dst, s.data(), s.size() * sizeof(char16_t));
         dst[s.size()] = 0;
-        cp.used += need;
         return dst;
     }
 
     ChildEntry* AllocEntries(size_t n) {
-        entryPools_.emplace_back(n);
-        return entryPools_.back().data();
+        if (n == 0) return nullptr;
+        if (n > kEntrySlabSize) {
+            largeEntryBlocks_.emplace_back(new ChildEntry[n]());
+            return largeEntryBlocks_.back().get();
+        }
+        if (entrySlabs_.empty() || n > kEntrySlabSize - entryUsed_) {
+            entrySlabs_.emplace_back(new ChildEntry[kEntrySlabSize]());
+            entryUsed_ = 0;
+        }
+        ChildEntry* ptr = entrySlabs_.back().get() + entryUsed_;
+        entryUsed_ += n;
+        return ptr;
     }
 
     TrieNode* GetOrAddChild(TrieNode* parent, char16_t key) {
@@ -449,7 +475,9 @@ public:
             while (true) {
                 TrieNode* n = tbl[slot].node;
                 if (!n) {
-                    if ((parent->count + 1u) * 4u >= parent->hashCap * 3u) {
+                    if (parent->hashCap < 131072u &&
+                        static_cast<uint64_t>(parent->count + 1u) * 4ULL >=
+                            static_cast<uint64_t>(parent->hashCap) * 3ULL) {
                         uint32_t newCap = parent->hashCap * 2u;
                         ChildEntry* newTbl = AllocEntries(newCap);
                         uint32_t newMask = newCap - 1u;
@@ -496,20 +524,20 @@ public:
         }
         // mode == 2
         ChildEntry* arr = parent->ptr;
-        uint8_t cnt = parent->count;
-        for (uint8_t i = 0; i < cnt; ++i) {
+        uint32_t cnt = parent->count;
+        for (uint32_t i = 0; i < cnt; ++i) {
             if (arr[i].key == key) return arr[i].node;
         }
         if (cnt < 4) {
             TrieNode* created = AllocNode();
             arr[cnt] = { key, created };
-            parent->count = static_cast<uint8_t>(cnt + 1);
+            parent->count = cnt + 1;
             return created;
         }
         uint32_t cap = 8;
         ChildEntry* tbl = AllocEntries(cap);
         uint32_t mask = cap - 1;
-        for (uint8_t i = 0; i < 4; ++i) InsertHash(tbl, mask, arr[i].key, arr[i].node);
+        for (uint32_t i = 0; i < 4; ++i) InsertHash(tbl, mask, arr[i].key, arr[i].node);
         TrieNode* created = AllocNode();
         InsertHash(tbl, mask, key, created);
         parent->mode = 3;
@@ -520,19 +548,23 @@ public:
     }
 
 private:
-    struct CharPool {
-        std::vector<char16_t> buf;
-        size_t used = 0;
-    };
     static void InsertHash(ChildEntry* tbl, uint32_t mask, char16_t key, TrieNode* node) {
         uint32_t slot = (static_cast<uint32_t>(key) ^ (static_cast<uint32_t>(key) >> 7)) & mask;
         while (tbl[slot].node) slot = (slot + 1) & mask;
         tbl[slot].key = key;
         tbl[slot].node = node;
     }
-    std::deque<TrieNode> nodeBlocks_;
-    std::deque<CharPool> charPools_;
-    std::deque<std::vector<ChildEntry>> entryPools_;
+
+    std::vector<std::unique_ptr<TrieNode[]>> nodeSlabs_;
+    size_t nodeUsed_ = 0;
+
+    std::vector<std::unique_ptr<ChildEntry[]>> entrySlabs_;
+    std::vector<std::unique_ptr<ChildEntry[]>> largeEntryBlocks_;
+    size_t entryUsed_ = 0;
+
+    std::vector<std::unique_ptr<char16_t[]>> charSlabs_;
+    std::vector<std::unique_ptr<char16_t[]>> largeCharBlocks_;
+    size_t charUsed_ = 0;
 };
 
 // ============================================================================
@@ -670,7 +702,13 @@ public:
                     if (ReadUtf8FileToUtf16(p, ext)) return ext;
                 }
             }
-            return (builtinPtr && builtinLen > 0) ? Utf8ToUtf16(builtinPtr, builtinLen) : u"";
+            if (builtinPtr && builtinLen > 0) {
+                std::string decompressed;
+                if (DecompressZDict(builtinPtr, builtinLen, decompressed)) {
+                    return Utf8ToUtf16(decompressed.data(), decompressed.size());
+                }
+            }
+            return u"";
         };
 
         // Helper: load custom-only file (loads whenever it exists and !isShift, regardless of mtime!)

@@ -7,6 +7,7 @@
 
 #define IDB_ICON_16                 201
 #define IDB_ICON_24                 202
+#define IDB_ICON_48                 203
 
 #define IDR_DICT_PHRASES            301
 #define IDR_DICT_CHARS              302
@@ -14,27 +15,44 @@
 #define IDR_DICT_TW_VAR_PHRASES     304
 #define IDR_DICT_TW_VAR_REV_PHRASES 305
 
+#define IDD_PROPERTIES              401
+#define IDC_CHK_HIGH_RES_ICON       1001
+#define IDC_LBL_RESTART_HINT        1002
+
+// Minimal Properties Dialog (localized at runtime in PropertiesDlgProc)
+IDD_PROPERTIES DIALOGEX 0, 0, 250, 96
+STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "OpenCC Plugin - Properties"
+FONT 9, "Segoe UI"
+BEGIN
+    AUTOCHECKBOX    "Use high-resolution toolbar icon (48x48)", IDC_CHK_HIGH_RES_ICON, 14, 16, 222, 14
+    LTEXT           "(Takes effect after restarting EmEditor)", IDC_LBL_RESTART_HINT, 26, 34, 210, 14
+    DEFPUSHBUTTON   "OK", IDOK, 128, 68, 52, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 186, 68, 52, 16
+END
+
 #ifdef OPENCC_MODE_T2S
 
 IDB_ICON_16 BITMAP "icon_t2s_16.bmp"
 IDB_ICON_24 BITMAP "icon_t2s_24.bmp"
+IDB_ICON_48 BITMAP "icon_t2s_48.bmp"
 
-IDR_DICT_PHRASES            RCDATA "../dict_builtin/TSPhrases.txt"
-IDR_DICT_CHARS              RCDATA "../dict_builtin/TSCharacters.txt"
-IDR_DICT_TW_VAR             RCDATA "../dict_builtin/TWVariants.txt"
-IDR_DICT_TW_VAR_REV_PHRASES RCDATA "../dict_builtin/TWVariantsRevPhrases.txt"
+IDR_DICT_PHRASES            RCDATA "gen_dicts/TSPhrases.zdict"
+IDR_DICT_CHARS              RCDATA "gen_dicts/TSCharacters.zdict"
+IDR_DICT_TW_VAR             RCDATA "gen_dicts/TWVariants.zdict"
+IDR_DICT_TW_VAR_REV_PHRASES RCDATA "gen_dicts/TWVariantsRevPhrases.zdict"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
     IDS_STATUS_MESSAGE  "OpenCC Traditional (TW) to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "1.0.0"
+    IDS_PLUGIN_VERSION  "0.0.2.0"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 0,0,2,0
+ PRODUCTVERSION 0,0,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -47,11 +65,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional TW to Simplified)\0"
-            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "FileVersion", "0.0.2.0\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "1.0.0.0\0"
+            VALUE "ProductVersion", "0.0.2.0\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -64,23 +83,24 @@ END
 
 IDB_ICON_16 BITMAP "icon_s2t_16.bmp"
 IDB_ICON_24 BITMAP "icon_s2t_24.bmp"
+IDB_ICON_48 BITMAP "icon_s2t_48.bmp"
 
-IDR_DICT_PHRASES        RCDATA "../dict_builtin/STPhrases.txt"
-IDR_DICT_CHARS          RCDATA "../dict_builtin/STCharacters.txt"
-IDR_DICT_TW_VAR         RCDATA "../dict_builtin/TWVariants.txt"
-IDR_DICT_TW_VAR_PHRASES RCDATA "../dict_builtin/TWVariantsPhrases.txt"
+IDR_DICT_PHRASES        RCDATA "gen_dicts/STPhrases.zdict"
+IDR_DICT_CHARS          RCDATA "gen_dicts/STCharacters.zdict"
+IDR_DICT_TW_VAR         RCDATA "gen_dicts/TWVariants.zdict"
+IDR_DICT_TW_VAR_PHRASES RCDATA "gen_dicts/TWVariantsPhrases.zdict"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
     IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional (TW)"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "1.0.0"
+    IDS_PLUGIN_VERSION  "0.0.2.0"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,0,0,0
- PRODUCTVERSION 1,0,0,0
+ FILEVERSION 0,0,2,0
+ PRODUCTVERSION 0,0,2,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -93,11 +113,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional TW)\0"
-            VALUE "FileVersion", "1.0.0.0\0"
+            VALUE "FileVersion", "0.0.2.0\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
+            VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "1.0.0.0\0"
+            VALUE "ProductVersion", "0.0.2.0\0"
         END
     END
     BLOCK "VarFileInfo"

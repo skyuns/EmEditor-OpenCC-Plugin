@@ -1,6 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
+// Version: 0.0.2.0
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -39,9 +40,15 @@
 
 #ifdef OPENCC_MODE_T2S
 static constexpr bool kIsT2S = true;
+static constexpr const wchar_t* kPluginSection = L"OpenCC_T2S";
 #else
 static constexpr bool kIsT2S = false;
+static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
+
+static constexpr const wchar_t* kPluginVersionW = L"0.0.2.0";
+static constexpr const char*    kPluginVersionA = "0.0.2.0";
+static constexpr const wchar_t* kRegValueHighResIcon = L"UseHighResIcon";
 
 #include <windows.h>
 #include <windowsx.h>
@@ -77,6 +84,7 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 
 #define IDB_ICON_16                 201
 #define IDB_ICON_24                 202
+#define IDB_ICON_48                 203
 
 #define IDR_DICT_PHRASES            301
 #define IDR_DICT_CHARS              302
@@ -84,10 +92,22 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDR_DICT_TW_VAR_PHRASES     304
 #define IDR_DICT_TW_VAR_REV_PHRASES 305
 
+#define IDD_PROPERTIES              401
+#define IDC_CHK_HIGH_RES_ICON       1001
+#define IDC_LBL_RESTART_HINT        1002
+
 namespace {
 
 HINSTANCE g_hInst = nullptr;
 std::atomic<bool> g_pinned{ false };
+std::atomic<HWND> g_hwndEmEditor{ nullptr };
+std::atomic<int>  g_highResIconCache{ -1 }; // -1=unloaded, 0=24x24, 1=48x48
+
+void RememberEditorHwnd(HWND hwndView) {
+    if (hwndView && IsWindow(hwndView)) {
+        g_hwndEmEditor.store(hwndView, std::memory_order_relaxed);
+    }
+}
 
 void PinSelfModuleOnce() {
     bool expected = false;
@@ -101,6 +121,208 @@ void PinSelfModuleOnce() {
     }
 }
 
+// ============================================================================
+// Persistent Plug-in Preferences (EmEditor Native Registry / Portable INI)
+// ============================================================================
+std::wstring GetPortablePluginsIniPath() {
+    wchar_t exePath[MAX_PATH * 4] = {};
+    DWORD got = GetModuleFileNameW(nullptr, exePath, static_cast<DWORD>(sizeof(exePath) / sizeof(wchar_t)));
+    if (got == 0) return L"";
+    std::wstring path(exePath, got);
+    size_t slash = path.find_last_of(L"\\/");
+    if (slash == std::wstring::npos) return L"";
+    std::wstring iniPath = path.substr(0, slash + 1) + L"eePlugins.ini";
+    DWORD attr = GetFileAttributesW(iniPath.c_str());
+    if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        return iniPath;
+    }
+    return L"";
+}
+
+bool LoadHighResIconPref(HWND hwndHint) {
+    int cached = g_highResIconCache.load(std::memory_order_relaxed);
+    if (cached >= 0) return (cached != 0);
+
+    bool result = false;
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    bool loaded = false;
+
+    // Primary: EmEditor's native settings API (automatically chooses Registry or eePlugins.ini)
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        DWORD dwVal = 0;
+        DWORD dwSize = sizeof(dwVal);
+        LRESULT rc = Editor_RegQueryValue(
+            eeHwnd,
+            EEREG_EMEDITORPLUGIN,
+            kPluginSection,
+            kRegValueHighResIcon,
+            REG_DWORD,
+            reinterpret_cast<BYTE*>(&dwVal),
+            &dwSize,
+            0
+        );
+        if (rc == ERROR_SUCCESS) {
+            result = (dwVal != 0);
+            loaded = true;
+        }
+    }
+
+    // Fallback (crucial during EmEditor startup EP_GET_BITMAP before any view HWND is seen)
+    if (!loaded) {
+        std::wstring iniPath = GetPortablePluginsIniPath();
+        if (!iniPath.empty()) {
+            UINT v = GetPrivateProfileIntW(kPluginSection, kRegValueHighResIcon, 0, iniPath.c_str());
+            result = (v != 0);
+            loaded = true;
+        } else {
+            std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
+            DWORD dwVal = 0;
+            DWORD dwSize = sizeof(dwVal);
+            if (RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), kRegValueHighResIcon,
+                             RRF_RT_REG_DWORD, nullptr, &dwVal, &dwSize) == ERROR_SUCCESS) {
+                result = (dwVal != 0);
+                loaded = true;
+            }
+        }
+    }
+
+    g_highResIconCache.store(result ? 1 : 0, std::memory_order_relaxed);
+    return result;
+}
+
+void SaveHighResIconPref(HWND hwndHint, bool enabled) {
+    DWORD dwVal = enabled ? 1u : 0u;
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    bool saved = false;
+
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        LONG rc = Editor_RegSetValue(
+            eeHwnd,
+            EEREG_EMEDITORPLUGIN,
+            kPluginSection,
+            kRegValueHighResIcon,
+            REG_DWORD,
+            reinterpret_cast<const BYTE*>(&dwVal),
+            sizeof(dwVal),
+            0
+        );
+        if (rc == ERROR_SUCCESS) saved = true;
+    }
+
+    if (!saved) {
+        std::wstring iniPath = GetPortablePluginsIniPath();
+        if (!iniPath.empty()) {
+            WritePrivateProfileStringW(kPluginSection, kRegValueHighResIcon, enabled ? L"1" : L"0", iniPath.c_str());
+        } else {
+            std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
+            HKEY hKey = nullptr;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE,
+                                nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+                RegSetValueExW(hKey, kRegValueHighResIcon, 0, REG_DWORD,
+                               reinterpret_cast<const BYTE*>(&dwVal), sizeof(dwVal));
+                RegCloseKey(hKey);
+            }
+        }
+    }
+
+    g_highResIconCache.store(enabled ? 1 : 0, std::memory_order_relaxed);
+}
+
+inline const wchar_t* PickLang(UINT langId, const wchar_t* en, const wchar_t* tc, const wchar_t* sc) {
+    if (langId == 1028 || langId == 3076 || langId == 5124) return tc;
+    if (langId == 2052 || langId == 4100) return sc;
+    return en;
+}
+
+UINT QueryUiLangId(HWND hwndHint) {
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        UINT lid = static_cast<UINT>(Editor_Info(eeHwnd, EI_GET_LANGUAGE, 0));
+        if (lid != 0) return lid;
+    }
+    return static_cast<UINT>(GetUserDefaultUILanguage());
+}
+
+// ============================================================================
+// Properties Dialog (EP_QUERY_PROPERTIES / EP_SET_PROPERTIES)
+// ============================================================================
+struct PropsDlgCtx {
+    HWND hwndEditor;
+    UINT langId;
+    bool highResIcon;
+};
+
+INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
+    switch (uMsg) {
+    case WM_INITDIALOG: {
+        PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(lParam);
+        SetWindowLongPtrW(hDlg, DWLP_USER, reinterpret_cast<LONG_PTR>(ctx));
+        if (ctx) {
+            const wchar_t* title = kIsT2S
+                ? PickLang(ctx->langId, L"OpenCC T2S - Properties", L"OpenCC T2S - 屬性", L"OpenCC T2S - 属性")
+                : PickLang(ctx->langId, L"OpenCC S2T - Properties", L"OpenCC S2T - 屬性", L"OpenCC S2T - 属性");
+            SetWindowTextW(hDlg, title);
+
+            SetDlgItemTextW(hDlg, IDC_CHK_HIGH_RES_ICON, PickLang(
+                ctx->langId,
+                L"Use high-resolution toolbar icon (48×48)",
+                L"使用高解析工具列圖示 (48×48)",
+                L"使用高分辨率工具栏图标 (48×48)"
+            ));
+            SetDlgItemTextW(hDlg, IDC_LBL_RESTART_HINT, PickLang(
+                ctx->langId,
+                L"(Takes effect after restarting EmEditor)",
+                L"(重新啟動 EmEditor 後生效)",
+                L"(重新启动 EmEditor 后生效)"
+            ));
+            SetDlgItemTextW(hDlg, IDOK, PickLang(ctx->langId, L"OK", L"確定", L"确定"));
+            SetDlgItemTextW(hDlg, IDCANCEL, PickLang(ctx->langId, L"Cancel", L"取消", L"取消"));
+
+            CheckDlgButton(hDlg, IDC_CHK_HIGH_RES_ICON, ctx->highResIcon ? BST_CHECKED : BST_UNCHECKED);
+
+            // Apply EmEditor Very Dark theme if supported
+            if (ctx->hwndEditor && IsWindow(ctx->hwndEditor)) {
+                Editor_Info(ctx->hwndEditor, EI_WM_INITDIALOG, reinterpret_cast<LPARAM>(hDlg));
+            }
+        }
+        return TRUE;
+    }
+    case WM_CTLCOLORDLG:
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN: {
+        PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
+        if (ctx && ctx->hwndEditor && IsWindow(ctx->hwndEditor)) {
+            LRESULT lr = Editor_Info(ctx->hwndEditor, EI_WM_CTLCOLOR, static_cast<LPARAM>(wParam));
+            if (lr != 0) return lr;
+        }
+        break;
+    }
+    case WM_COMMAND: {
+        WORD id = LOWORD(wParam);
+        if (id == IDOK) {
+            PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
+            if (ctx) {
+                ctx->highResIcon = (IsDlgButtonChecked(hDlg, IDC_CHK_HIGH_RES_ICON) == BST_CHECKED);
+                SaveHighResIconPref(ctx->hwndEditor, ctx->highResIcon);
+            }
+            EndDialog(hDlg, IDOK);
+            return TRUE;
+        }
+        if (id == IDCANCEL) {
+            EndDialog(hDlg, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    default:
+        break;
+    }
+    return FALSE;
+}
+
+// ============================================================================
+// Resource Helpers
+// ============================================================================
 struct ResourceSpan {
     const char* data = nullptr;
     size_t len = 0;
@@ -158,12 +380,6 @@ void GetSelfPaths(std::u16string& outDictDir, uint64_t& outDllMtime) {
     if (slash != std::u16string::npos) {
         outDictDir = fullPath.substr(0, slash + 1) + u"dictionary";
     }
-}
-
-inline const wchar_t* PickLang(UINT langId, const wchar_t* en, const wchar_t* tc, const wchar_t* sc) {
-    if (langId == 1028 || langId == 3076 || langId == 5124) return tc;
-    if (langId == 2052 || langId == 4100) return sc;
-    return en;
 }
 
 std::wstring FormatElapsed2(double sec) {
@@ -247,7 +463,6 @@ struct LineChunk {
     bool isLast;
 };
 
-// Read currently selected text directly from EmEditor document memory
 size_t ReadSelectionU16(HWND hwndView, std::vector<char16_t>& buf) {
     UINT_PTR req = Editor_GetSelTextW(hwndView, 0, nullptr);
     if (req <= 1) return 0;
@@ -257,10 +472,9 @@ size_t ReadSelectionU16(HWND hwndView, std::vector<char16_t>& buf) {
     return wcsnlen(reinterpret_cast<const wchar_t*>(buf.data()), req - 1);
 }
 
-// Read a single view/logical line (without CRLF) directly from EmEditor
 size_t ReadLineU16(HWND hwndView, int nLogicalFlag, UINT_PTR yLine, std::vector<char16_t>& buf) {
     GET_LINE_INFO gli = {};
-    gli.flags = static_cast<UINT>(nLogicalFlag); // POS_VIEW=0 or POS_LOGICAL_W=2 (no FLAG_WITH_CRLF)
+    gli.flags = static_cast<UINT>(nLogicalFlag);
     gli.yLine = yLine;
     UINT_PTR req = static_cast<UINT_PTR>(SNDMSG(hwndView, EE_GET_LINEW, reinterpret_cast<WPARAM>(&gli), 0));
     if (req <= 1) return 0;
@@ -273,6 +487,7 @@ size_t ReadLineU16(HWND hwndView, int nLogicalFlag, UINT_PTR yLine, std::vector<
 
 void RunPluginConversion(HWND hwndView) {
     if (!hwndView || !IsWindow(hwndView)) return;
+    RememberEditorHwnd(hwndView);
 
     // 1. Capture modifier keys IMMEDIATELY before focus or key state can change
     const bool isCtrl  = (GetKeyState(VK_CONTROL) < 0);
@@ -287,14 +502,12 @@ void RunPluginConversion(HWND hwndView) {
 
     const UINT langId = static_cast<UINT>(Editor_Info(hwndView, EI_GET_LANGUAGE, 0));
 
-    // Thread count: clamp(logicalCores - 2, 2, 14)
     SYSTEM_INFO sysInfo = {};
     GetSystemInfo(&sysInfo);
     int threadCount = static_cast<int>(sysInfo.dwNumberOfProcessors) - 2;
     if (threadCount < 2) threadCount = 2;
     if (threadCount > 14) threadCount = 14;
 
-    // Build/fetch cached engine from RAM (mtime-validated)
     opencc_ee::EngineConfig cfg;
     cfg.isT2S = kIsT2S;
     cfg.isAlt = isAlt;
@@ -310,15 +523,15 @@ void RunPluginConversion(HWND hwndView) {
     if (!engine) {
         const wchar_t* errMsg = PickLang(
             langId,
-            L"⚠️ OpenCC engine initialization failed.",
-            L"⚠️ OpenCC 引擎初始化失敗。",
-            L"⚠️ OpenCC 引擎初始化失败。"
+            L"⚠️ OpenCC Plugin engine initialization failed.",
+            L"⚠️ OpenCC Plugin 引擎初始化失敗。",
+            L"⚠️ OpenCC Plugin 引擎初始化失败。"
         );
         Editor_SetStatusW(hwndView, errMsg, 0);
         return;
     }
 
-    // 2. Inspect selection mode (standard, multi, box/vertical, filter, CSV cell)
+    // 2. Inspect selection mode
     const int rawSelType = Editor_GetSelType(hwndView);
     const int baseSelType = rawSelType & SEL_TYPE_MASK;
     const bool isMultiSel = ((rawSelType & SEL_TYPE_MULTI) != 0);
@@ -329,7 +542,6 @@ void RunPluginConversion(HWND hwndView) {
     const int filterCount = Editor_GetFilter(hwndView, -1, nullptr, 0, nullptr, nullptr, nullptr, nullptr);
     const bool isFilterMode = (filterCount > 0);
 
-    // Check empty selection: auto-select current word if nothing is selected (unless CSV cell text exists)
     std::vector<char16_t> inBuf;
     POINT_PTR ptTop = { 0, 0 }, ptBottom = { 0, 0 };
     Editor_GetSelStart(hwndView, POS_LOGICAL_W, &ptTop);
@@ -391,7 +603,6 @@ void RunPluginConversion(HWND hwndView) {
                     sels.push_back(si);
                 }
             }
-            // Process strictly bottom-to-top so edits don't shift upper selection offsets
             std::sort(sels.begin(), sels.end(), [](const SEL_INFO& a, const SEL_INFO& b) {
                 if (a.ptStart.y != b.ptStart.y) return a.ptStart.y > b.ptStart.y;
                 return a.ptStart.x > b.ptStart.x;
@@ -417,7 +628,6 @@ void RunPluginConversion(HWND hwndView) {
                 usi.ptCaret = newEnd;
                 updated.push_back(usi);
             }
-            // Re-apply multi-selections in ascending order when possible
             std::reverse(updated.begin(), updated.end());
             if (updated.size() == 1) {
                 Editor_SetCaretPosEx(hwndView, POS_LOGICAL_W, &updated[0].ptStart, FALSE);
@@ -450,7 +660,6 @@ void RunPluginConversion(HWND hwndView) {
                     }
                 }
             }
-            // Restore box selection
             Editor_SetCaretPosEx(hwndView, POS_VIEW, &vStart, FALSE);
             Editor_SetCaretPosEx(hwndView, POS_VIEW, &vEnd, TRUE);
             Editor_SetSelType(hwndView, SEL_TYPE_BOX);
@@ -464,7 +673,6 @@ void RunPluginConversion(HWND hwndView) {
                 std::swap(vTop, vBot);
             }
 
-            // Convert bottom-to-top per visible line so hidden lines are never touched
             for (INT_PTR y = vBot.y; y >= vTop.y; --y) {
                 size_t lineLen = ReadLineU16(hwndView, POS_VIEW, static_cast<UINT_PTR>(y), inBuf);
                 if (lineLen == 0) continue;
@@ -565,9 +773,9 @@ void RunPluginConversion(HWND hwndView) {
                         (static_cast<double>(ptBottom.y - ch.topY + 1) / static_cast<double>(selectedLines)) * 99.0)));
                     wchar_t prog[160];
                     std::swprintf(prog, 160,
-                                  PickLang(langId, L"⚡ OpenCC %d%% [%d threads]...",
-                                           L"⚡ OpenCC 轉換中 %d%% [%d 執行緒]...",
-                                           L"⚡ OpenCC 转换中 %d%% [%d 线程]..."),
+                                  PickLang(langId, L"⚡ OpenCC Plugin %d%% [%d threads]...",
+                                           L"⚡ OpenCC Plugin 轉換中 %d%% [%d 執行緒]...",
+                                           L"⚡ OpenCC Plugin 转换中 %d%% [%d 线程]..."),
                                   pct, threadCount);
                     ShowEditorTip(hwndView, prog);
                 }
@@ -598,7 +806,6 @@ void RunPluginConversion(HWND hwndView) {
         guard.Restore();
     }
 
-    // Force CSV cell toolbar UI refresh when editing document text in CSV mode
     if (totalReplaced > 0 && !effectiveCsvCell && isCsvDoc) {
         RefreshCsvCellBar(hwndView);
     }
@@ -611,8 +818,8 @@ void RunPluginConversion(HWND hwndView) {
         : 0.0;
     std::wstring elapsedStr = FormatElapsed2(elapsedSec);
 
-    const wchar_t* modeTC = kIsT2S ? (isAlt ? L"繁轉簡" : L"繁台轉簡") : (isAlt ? L"簡轉繁" : L"簡轉繁台");
-    const wchar_t* modeSC = kIsT2S ? (isAlt ? L"繁转简" : L"繁台转简") : (isAlt ? L"简转繁" : L"简转繁台");
+    const wchar_t* modeTC = kIsT2S ? (isAlt ? L"繁轉簡" : L"繁(台)轉簡") : (isAlt ? L"簡轉繁" : L"簡轉繁(台)");
+    const wchar_t* modeSC = kIsT2S ? (isAlt ? L"繁转简" : L"繁(台)转简") : (isAlt ? L"简转繁" : L"简转繁(台)");
     const wchar_t* modeEN = kIsT2S ? (isAlt ? L"T2S" : L"TW2S") : (isAlt ? L"S2T" : L"S2TW");
 
     std::wstring jiebaTC = engine->effectiveJieba ? L"結巴分詞，" : L"";
@@ -630,19 +837,19 @@ void RunPluginConversion(HWND hwndView) {
         } else if (langId == 2052 || langId == 4100) {
             status = L"ℹ️ 内容未包含需要变更的文本，未运行 " + std::wstring(modeSC) + L" 转换 (耗时 " + elapsedStr + L" 秒)";
         } else {
-            status = L"ℹ️ No text requiring changes was found (" + elapsedStr + L" s).";
+            status = L"ℹ️ OpenCC Plugin: no text requiring changes was found (" + elapsedStr + L" s).";
         }
     } else {
         std::wstring cntStr = FormatInt64(totalReplaced);
         std::wstring thrStr = FormatInt64(threadCount);
         if (langId == 1028 || langId == 3076 || langId == 5124) {
-            status = L"✅ OpenCC 轉換完成 (" + std::wstring(modeTC) + L"，" + jiebaTC + shiftTC +
+            status = L"✅ OpenCC Plugin 轉換完成 (" + std::wstring(modeTC) + L"，" + jiebaTC + shiftTC +
                      L"共取代 " + cntStr + L" 處，耗時 " + elapsedStr + L" 秒，" + thrStr + L" 執行緒)";
         } else if (langId == 2052 || langId == 4100) {
-            status = L"✅ OpenCC 转换完成 (" + std::wstring(modeSC) + L"，" + jiebaSC + shiftSC +
+            status = L"✅ OpenCC Plugin 转换完成 (" + std::wstring(modeSC) + L"，" + jiebaSC + shiftSC +
                      L"共替换 " + cntStr + L" 处，耗时 " + elapsedStr + L" 秒，" + thrStr + L" 线程)";
         } else {
-            status = L"✅ OpenCC completed (" + std::wstring(modeEN) + L", " + jiebaEN + shiftEN +
+            status = L"✅ OpenCC Plugin completed (" + std::wstring(modeEN) + L", " + jiebaEN + shiftEN +
                      cntStr + L" replacements in " + elapsedStr + L"s, " + thrStr + L" threads)";
         }
     }
@@ -690,11 +897,13 @@ extern "C" void __stdcall OnCommand(HWND hwndView) {
 }
 
 extern "C" BOOL __stdcall QueryStatus(HWND hwndView, LPBOOL pbChecked) {
+    RememberEditorHwnd(hwndView);
     if (pbChecked) *pbChecked = FALSE;
     return (hwndView && IsWindow(hwndView)) ? TRUE : FALSE;
 }
 
-extern "C" void __stdcall OnEvents(HWND /*hwndView*/, UINT /*nEvent*/, LPARAM /*lParam*/) {
+extern "C" void __stdcall OnEvents(HWND hwndView, UINT /*nEvent*/, LPARAM /*lParam*/) {
+    RememberEditorHwnd(hwndView);
 }
 
 extern "C" UINT __stdcall GetMenuTextID() {
@@ -709,7 +918,7 @@ extern "C" UINT __stdcall GetBitmapID() {
     return IDB_ICON_16;
 }
 
-extern "C" LRESULT __stdcall PlugInProc(HWND /*hwnd*/, UINT nMsg, WPARAM wParam, LPARAM lParam) {
+extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPARAM lParam) {
     switch (nMsg) {
     case EP_GET_NAMEW:
         return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
@@ -718,19 +927,21 @@ extern "C" LRESULT __stdcall PlugInProc(HWND /*hwnd*/, UINT nMsg, WPARAM wParam,
         return CopyStringA(reinterpret_cast<LPSTR>(lParam), static_cast<size_t>(wParam),
                            kIsT2S ? "OpenCC T2S" : "OpenCC S2T");
     case EP_GET_VERSIONW:
-        return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam), L"1.0.0");
+        return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam), kPluginVersionW);
     case EP_GET_VERSIONA:
-        return CopyStringA(reinterpret_cast<LPSTR>(lParam), static_cast<size_t>(wParam), "1.0.0");
+        return CopyStringA(reinterpret_cast<LPSTR>(lParam), static_cast<size_t>(wParam), kPluginVersionA);
     case EP_GET_MENU_TEXT:
         return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
-                           kIsT2S ? L"OpenCC 繁轉簡 (T2S)" : L"OpenCC 簡轉繁 (S2T)");
+                           kIsT2S ? L"OpenCC 繁(台)轉簡 (T2S)" : L"OpenCC 簡轉繁(台) (S2T)");
     case EP_GET_STATUS_MESSAGE:
         return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
-                           kIsT2S ? L"OpenCC Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: Standard)"
-                                  : L"OpenCC Simplified to Traditional (TW) (Ctrl: Jieba, Alt: skip TW, Shift: Standard)");
+                           kIsT2S ? L"OpenCC Plugin: Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: Standard)"
+                                  : L"OpenCC Plugin: Simplified to Traditional (TW) (Ctrl: Jieba, Alt: skip TW, Shift: Standard)");
     case EP_GET_BITMAP:
-        // Safe EmEditor SDK v26.5.0 sizes: BITMAP_SMALL -> 16x16, BITMAP_LARGE -> 24x24
-        return (wParam & BITMAP_LARGE) ? IDB_ICON_24 : IDB_ICON_16;
+        if (wParam & BITMAP_LARGE) {
+            return LoadHighResIconPref(nullptr) ? IDB_ICON_48 : IDB_ICON_24;
+        }
+        return IDB_ICON_16;
     case EP_GET_MASK:
         return (wParam & BITMAP_24BIT_COLOR) ? RGB(255, 0, 255) : 0;
     case EP_GET_INFO:
@@ -742,7 +953,16 @@ extern "C" LRESULT __stdcall PlugInProc(HWND /*hwnd*/, UINT nMsg, WPARAM wParam,
         default:                            return 0;
         }
     case EP_QUERY_PROPERTIES:
-        return FALSE;
+        return TRUE;
+    case EP_SET_PROPERTIES: {
+        PropsDlgCtx ctx;
+        ctx.hwndEditor = g_hwndEmEditor.load(std::memory_order_relaxed);
+        ctx.langId = QueryUiLangId(ctx.hwndEditor);
+        ctx.highResIcon = LoadHighResIconPref(ctx.hwndEditor);
+        DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PROPERTIES), hwnd,
+                        PropertiesDlgProc, reinterpret_cast<LPARAM>(&ctx));
+        return TRUE;
+    }
     case EP_QUERY_UNINSTALL:
         return UNINSTALL_SIMPLE_DELETE;
     default:
