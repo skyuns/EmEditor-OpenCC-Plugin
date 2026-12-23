@@ -3,7 +3,7 @@
 # Format: key	value(s) (values separated by spaces)
 # License: Apache-2.0 (see LICENSE)
 # Source: generated from HKPhrases.txt, TWPhrases.txt keys via t2s.json
-# Used in configs: s2t.json, s2hk.json, s2tw.json
+# Used in configs: s2hkp.json, s2twp.json
 #
 # This generated ST phrase dictionary preserves Simplified-input spans
 # before applying regional phrase vocabulary.
@@ -131,6 +131,7 @@ SQL注入攻击	SQL注入攻擊
 博茨瓦纳	博茨瓦納
 卡塔尔	卡塔爾
 卢旺达	盧旺達
+卫视频道	衛視頻道
 危地马拉	危地馬拉
 厄瓜多尔	厄瓜多爾
 厄立特里亚	厄立特里亞
@@ -268,6 +269,7 @@ SQL注入攻击	SQL注入攻擊
 弗吉尼亚州	弗吉尼亞州
 弗朗西丝·麦克多曼德	弗朗西絲·麥克多曼德
 强生公司	強生公司
+影视频道	影視頻道
 彼得·杰克逊	彼得·傑克遜
 得克萨斯	得克薩斯
 得克萨斯州	得克薩斯州
@@ -311,6 +313,7 @@ SQL注入攻击	SQL注入攻擊
 数据仓库	數據倉庫
 数据库	數據庫
 数据报	數據報
+数据报表	數據報表
 数据挖掘	數據挖掘
 数据源	數據源
 文件名	文件名
@@ -427,6 +430,7 @@ SQL注入攻击	SQL注入攻擊
 用户名额	用戶名額
 甲型肝炎	甲型肝炎
 甲硫氨酸	甲硫氨酸
+电视频道	電視頻道
 痴呆症	癡呆症
 白细胞	白細胞
 目标代码	目標代碼
@@ -434,6 +438,7 @@ SQL注入攻击	SQL注入攻擊
 睡眠呼吸暂停综合征	睡眠呼吸暫停綜合徵
 知识产权	知識產權
 码分多址	碼分多址
+社交互动	社交互動
 科恩兄弟	科恩兄弟
 科摩罗	科摩羅
 科普兰	科普蘭
@@ -531,6 +536,7 @@ SQL注入攻击	SQL注入攻擊
 西德尼·波拉克	西德尼·波拉克
 西贝柳斯	西貝柳斯
 视频会议	視頻會議
+视频带宽度	視頻帶寬度
 视频通话	視頻通話
 解释器	解釋器
 触摸屏	觸摸屏
@@ -596,9 +602,11 @@ SQL注入攻击	SQL注入攻擊
 面向对象	面向對象
 面向过程	面向過程
 韦伯恩	韋伯恩
+音频带宽度	音頻帶寬度
 预处理器	預處理器
 频分复用	頻分複用
 频分多址	頻分多址
+频带宽度	頻帶寬度
 飞行模式	飛行模式
 首席信息官	首席信息官
 首席执行官	首席執行官
