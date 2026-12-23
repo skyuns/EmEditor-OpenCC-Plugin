@@ -1,13 +1,14 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.3**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.4**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁轉簡）與 `OpenCC_S2T.dll`（簡轉繁），無需安裝任何 `.jsee` 巨集或額外執行環境。
 - **內嵌明文基準詞庫**：直接以明文 UTF-8 內建官方 OpenCC 基準詞庫（含 `TWPhrases.txt` / `TWPhrasesRev.txt`）與緊湊 CJK 相容漢字正規化表，降低高熵值壓縮資源造成的防毒誤報機率並省去解壓開銷，預設不需任何外部檔案即可直接運作。
 - **完整對齊官方 OpenCC 邏輯**：
-  - 保留所有多字同形防護詞（如 `一出生`、`乾坤`、`撲棱`），避免拆詞過度轉換。
+  - 保留所有多字同形防護詞（如 `一出生`、`乾坤`、`撲棱`），並內建輕量 `mmseg` 跨階段邊界守衛（僅在非結巴模式下對 `S2TW` / `S2TWP` / `TW2S` / `TW2SP` 啟用），避免如 `低级别产品 → 低階別產品` 這類跨段誤轉，與官方 `testcases.json` 完全一致。
   - `OpenCC_S2T.dll` 簡轉繁內建 `STPhrases_GeneratedFromRegionalPhrases.txt`（區域詞衍生防護短語，如 `方便面 → 方便麪`）與 `TWVariantsPhrases.txt` 單趟簡體投影（如 `扑棱 → 撲棱`）。
+  - `OpenCC_T2S.dll` 繁轉簡單字優先順序對齊官方（`TWVariantsRev` 先於 `TSCharacters`，正確轉換 `鯰 → 鲇`、`顎 → 腭`、`么 → 幺`）。
   - 支援 **`Shift` + 點擊** 轉換地域用詞（`S2TWP` / `TW2SP`，內建 `TWPhrases.txt` / `TWPhrasesRev.txt`）；若同時按住 `Alt`，則由 **`Alt` 優先**略過台灣字形與地域用詞。
   - 支援英文字母開頭地域詞（如 `B超 → 超音波`、`U盤 → 隨身碟`、`SQL注入 → SQL隱碼攻擊`、`A肝 → 甲肝`、`BMW集團 → 宝马集团`），於 FMM 與結巴模式皆可完整轉換。
   - `OpenCC_T2S.dll` 繁轉簡的擴充字（`TSCharactersExt`，`@tofu-risk` 缺字風險字）預設關閉（與官方 CLI 一致），可透過 `Caps Lock` 切換或於外掛屬性反轉邏輯。
@@ -92,7 +93,15 @@ EmEditor\PlugIns\
     └── user.dict.utf8                         # 使用者自訂分詞詞典（永不過濾）
 ```
 
-> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）亦提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，`OpenCC_T2S.dll` 另有「優先載入 dict.txt.big 繁簡通用結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
+> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）採單頁緊湊排版（可完整顯示於 `1366 × 768` 解析度免捲軸），提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，`OpenCC_T2S.dll` 另有「優先載入 dict.txt.big 結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
+
+### 客製化詞庫格式說明（`*rawPhraseExpandedData.txt` / `*rawExceptionData.txt`）
+- **編碼**：UTF-8（`LF` / `CRLF` 換行皆可）。
+- **格式**：每行一筆，使用 **`原文<Tab>譯文`**（必須以真實 `Tab` 鍵分隔）；若譯文包含多個以空白分隔的候選詞，**僅取第一個**。
+- **註解**：僅支援行首 `#` 註解（行首允許空白或 `Tab`；**不支援** `//` 註解）。
+- **區塊差異**：
+  - **`*rawPhraseExpandedData.txt`（區塊 B）**：優先於官方 `STPhrases.txt` / `TSPhrases.txt` 載入，但仍會經過後續 `TWVariants` / `TWPhrases`（例如 S2TW 下 `里头	裏頭` 會再轉成 `裡頭`）。
+  - **`*rawExceptionData.txt`（區塊 E）**：最高優先，直接鎖定最終輸出，不受 `TWVariants` / `TWPhrases` 與 `mmseg` 邊界守衛影響（例如 S2TW 下 `里面	裏面` 維持 `裏面`）。
 
 ## 建置方式
 - **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions（手動 `workflow_dispatch` 觸發）以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
