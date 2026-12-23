@@ -24,7 +24,7 @@ jobs:
           cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /GL /W3 /LD ^
             /DWIN32 /DNDEBUG /D_WINDOWS /D_USRDLL /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /DOPENCC_MODE_T2S ^
             OpenCC_Plugin.cpp OpenCC_T2S.res ^
-            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_T2S.dll user32.lib kernel32.lib advapi32.lib
+            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_T2S.dll user32.lib kernel32.lib advapi32.lib shell32.lib gdi32.lib
 
       - name: Build OpenCC_S2T.dll (MSVC /O2 /MD /GL /LTCG)
         working-directory: src
@@ -34,7 +34,7 @@ jobs:
           cl.exe /nologo /O2 /std:c++17 /MD /EHsc /utf-8 /GL /W3 /LD ^
             /DWIN32 /DNDEBUG /D_WINDOWS /D_USRDLL /D_UNICODE /DUNICODE /D_CRT_SECURE_NO_WARNINGS /DOPENCC_MODE_S2T ^
             OpenCC_Plugin.cpp OpenCC_S2T.res ^
-            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_S2T.dll user32.lib kernel32.lib advapi32.lib
+            /link /LTCG /DEF:exports.def /OUT:..\OpenCC_S2T.dll user32.lib kernel32.lib advapi32.lib shell32.lib gdi32.lib
 
       - name: Verify exports, dependencies, and SHA-256
         shell: pwsh
