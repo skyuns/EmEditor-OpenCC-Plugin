@@ -1479,7 +1479,7 @@ private:
         std::vector<char16_t> fbSb;
         std::vector<char16_t> compatBuf;
         std::vector<double> routeScore;
-        std::vector<int> routeNext;
+        std::vector<uint16_t> routeLen;
         std::vector<TrieNode*> routeNode;
         std::vector<int> bpBuf;
         std::vector<int> spBuf;
@@ -1488,7 +1488,7 @@ private:
             if (routeScore.size() < n + 1) {
                 size_t sz = n + 4096;
                 routeScore.resize(sz);
-                routeNext.resize(sz);
+                routeLen.resize(sz);
                 routeNode.resize(sz);
             }
         }
@@ -2216,7 +2216,7 @@ private:
             sp[t] = state;
             if (t > 0) state = bp[t * 4 + state];
         }
-        int* routeNext = ws.routeNext.data();
+        uint16_t* routeLen = ws.routeLen.data();
         TrieNode** routeNode = ws.routeNode.data();
         size_t i = 0;
         while (i < obsLen) {
@@ -2225,11 +2225,12 @@ private:
                 size_t j = i + 1;
                 while (j < obsLen && sp[j] != 2) ++j;
                 size_t endPos = (j < obsLen) ? (j + 1) : obsLen;
-                routeNext[startPtr + i] = static_cast<int>(startPtr + endPos);
+                size_t segLen = endPos - i;
+                routeLen[startPtr + i] = static_cast<uint16_t>(segLen > 65535 ? 65535 : segLen);
                 routeNode[startPtr + i] = nullptr;
                 i = endPos;
             } else {
-                routeNext[startPtr + i] = static_cast<int>(startPtr + i + 1);
+                routeLen[startPtr + i] = 1;
                 routeNode[startPtr + i] = nullptr;
                 ++i;
             }
@@ -2239,6 +2240,9 @@ private:
     void ConvertChunkJieba(const char16_t* inputBuf, size_t startOffset, size_t rawLen,
                            char16_t* chunkOut, ThreadWorkspace& ws,
                            int64_t& localReplaceCount, bool& useOverflow) const {
+        static constexpr size_t kJiebaSubBlock = 16384;
+        static constexpr size_t kMaxViterbiRun = 32768;
+
         const char16_t* localInput = inputBuf + startOffset;
         size_t len = rawLen;
         localReplaceCount = 0;
@@ -2254,269 +2258,349 @@ private:
         };
 
     restart_jieba:
-        ws.EnsureJieba(len);
-        double* routeScore = ws.routeScore.data();
-        int* routeNext = ws.routeNext.data();
-        TrieNode** routeNode = ws.routeNode.data();
-
-        // Stage 1: Backward DAG + DP (exact cppjieba probability model)
-        routeScore[len] = 0.0;
-        routeNext[len] = static_cast<int>(len);
-        routeNode[len] = nullptr;
-
-        for (size_t idx = len; idx-- > 0;) {
-            char16_t fc = localInput[idx];
-            if (!compatChecked && fTbl[fc] == FAST_COMPAT_FLAG) {
-                compatChecked = true;
-                int64_t compatCnt = 0;
-                if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
-                    localInput = ws.compatBuf.data();
-                    len = ws.compatBuf.size();
-                    localReplaceCount = compatCnt;
-                    useOverflow = (len != rawLen);
-                    ws.sb.clear();
-                    goto restart_jieba;
-                }
-            }
-            if (!hasLowRoot_ && fc < FAST_SKIP_LIMIT) {
-                double rs = routeScore[idx + 1];
-                routeScore[idx] = rs;
-                routeNext[idx] = static_cast<int>(idx + 1);
-                routeNode[idx] = nullptr;
-                while (idx > 0 && localInput[idx - 1] < FAST_SKIP_LIMIT) {
-                    --idx;
-                    routeScore[idx] = rs;
-                    routeNext[idx] = static_cast<int>(idx + 1);
-                    routeNode[idx] = nullptr;
-                }
-                continue;
-            }
-
-            TrieNode* node = roots[fc];
-            if (!node) {
-                routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 1];
-                routeNext[idx] = static_cast<int>(idx + 1);
-                routeNode[idx] = nullptr;
-                continue;
-            }
-
-            double singleW = node->isJiebaWord ? node->logFreq : jiebaMinWeight_;
-            double bestScore = singleW + routeScore[idx + 1];
-            int bestNext = static_cast<int>(idx + 1);
-            TrieNode* bestNode = node;
-
-            if (node->fastMask1 == 0 || idx + 1 >= len) {
-                routeScore[idx] = bestScore;
-                routeNext[idx] = bestNext;
-                routeNode[idx] = bestNode;
-                continue;
-            }
-
-            TrieNode* curr = node;
-            size_t j = idx + 1;
-            while (j < len && curr->fastMask1 != 0) {
-                char16_t nc = localInput[j];
-                if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
-                    (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
-                TrieNode* nxt = curr->FindChild(nc);
-                if (!nxt) break;
-                curr = nxt;
-                if (curr->isJiebaWord) {
-                    double sc = curr->logFreq + routeScore[j + 1];
-                    if (sc > bestScore) {
-                        bestScore = sc;
-                        bestNext = static_cast<int>(j + 1);
-                        bestNode = curr;
-                    }
-                }
-                ++j;
-            }
-            routeScore[idx] = bestScore;
-            routeNext[idx] = bestNext;
-            routeNode[idx] = bestNode;
-        }
-
-        // Stage 1.5: HMM Viterbi on consecutive OOV single CJK characters
-        if (hmm_) {
-            size_t ptr = 0;
-            while (ptr < len) {
-                if (!hasLowRoot_ && localInput[ptr] < FAST_SKIP_LIMIT) {
-                    while (ptr + 3 < len &&
-                           (localInput[ptr] | localInput[ptr + 1] | localInput[ptr + 2] | localInput[ptr + 3]) < FAST_SKIP_LIMIT) {
-                        ptr += 4;
-                    }
-                    while (ptr < len && localInput[ptr] < FAST_SKIP_LIMIT) ++ptr;
-                    continue;
-                }
-                size_t nxt = static_cast<size_t>(routeNext[ptr]);
-                char16_t ch = localInput[ptr];
-                if (nxt - ptr == 1 && ch >= 0x4E00 && ch <= 0x9FFF) {
-                    size_t endPtr = nxt;
-                    while (endPtr < len) {
-                        size_t n2 = static_cast<size_t>(routeNext[endPtr]);
-                        char16_t c2 = localInput[endPtr];
-                        if (n2 - endPtr == 1 && c2 >= 0x4E00 && c2 <= 0x9FFF) endPtr = n2;
-                        else break;
-                    }
-                    if (endPtr - ptr > 1) {
-                        RunViterbi(hmm_.get(), ws, localInput, ptr, endPtr - ptr);
-                    }
-                    ptr = endPtr;
-                } else {
-                    ptr = nxt;
-                }
-            }
-        }
-
-        // Stage 2: Convert each segmented word directly using single-pass OpenCC table
-        size_t i = 0;
-        while (i < len) {
-            if (!hasLowRoot_ && localInput[i] < FAST_SKIP_LIMIT) {
-                size_t startI = i;
-                while (i + 3 < len &&
-                       (localInput[i] | localInput[i + 1] | localInput[i + 2] | localInput[i + 3]) < FAST_SKIP_LIMIT) {
-                    i += 4;
-                }
-                while (i < len && localInput[i] < FAST_SKIP_LIMIT) ++i;
-                size_t runLen = i - startI;
-                if (useOverflow) appendSb(localInput + startI, runLen);
-                else std::memcpy(chunkOut + startI, localInput + startI, runLen * sizeof(char16_t));
-                continue;
-            }
-
-            size_t nxt = static_cast<size_t>(routeNext[i]);
-            size_t wLen = (nxt > i) ? (nxt - i) : 1;
-            char16_t fc = localInput[i];
-
-            if (wLen == 1) {
-                int32_t entry = fTbl[fc];
-                if (entry >= 0 && entry != FAST_COMPAT_FLAG) {
-                    char16_t outCh = static_cast<char16_t>(entry);
-                    localReplaceCount += (entry >> 16) & 1;
-                    if (useOverflow) ws.sb.push_back(outCh);
-                    else chunkOut[i] = outCh;
-                } else {
-                    TrieNode* rn = roots[fc];
-                    if (rn && rn->HasValue()) {
-                        bool changed = (rn->valueLen != 1) || (rn->valuePtr[0] != fc);
-                        if (changed) ++localReplaceCount;
-                        if (useOverflow) {
-                            appendSb(rn->valuePtr, rn->valueLen);
-                        } else if (rn->valueLen == 1) {
-                            chunkOut[i] = rn->valuePtr[0];
-                        } else {
-                            useOverflow = true;
-                            if (i > 0) appendSb(chunkOut, i);
-                            appendSb(rn->valuePtr, rn->valueLen);
+        size_t subStart = 0;
+        while (subStart < len) {
+            // Choose an L2-cache-friendly sub-block ending on a guaranteed safe boundary
+            // (after newline, or after < FAST_SKIP_LIMIT when !hasLowRoot_), never splitting
+            // a UTF-16 surrogate pair or a multi-char dictionary word.
+            size_t subEnd = std::min(len, subStart + kJiebaSubBlock);
+            if (subEnd < len) {
+                while (subEnd < len) {
+                    char16_t prev = localInput[subEnd - 1];
+                    bool safe = (prev == u'\n' || prev == u'\r') ||
+                                (!hasLowRoot_ && prev < FAST_SKIP_LIMIT);
+                    if (safe) {
+                        char16_t cur = localInput[subEnd];
+                        if (cur >= 0xDC00 && cur <= 0xDFFF && prev >= 0xD800 && prev <= 0xDBFF) {
+                            safe = false;
                         }
-                    } else {
-                        if (useOverflow) ws.sb.push_back(fc);
-                        else chunkOut[i] = fc;
+                    }
+                    if (safe) break;
+                    ++subEnd;
+                }
+            }
+
+            const char16_t* subIn = localInput + subStart;
+            const size_t subLen = subEnd - subStart;
+
+            ws.EnsureJieba(subLen);
+            double* routeScore = ws.routeScore.data();
+            uint16_t* routeLen = ws.routeLen.data();
+            TrieNode** routeNode = ws.routeNode.data();
+
+            // Stage 1: Backward DAG + DP (exact cppjieba probability model)
+            routeScore[subLen] = 0.0;
+            routeLen[subLen] = 0;
+            routeNode[subLen] = nullptr;
+
+            for (size_t idx = subLen; idx-- > 0;) {
+                char16_t fc = subIn[idx];
+                if (!compatChecked && fTbl[fc] == FAST_COMPAT_FLAG) {
+                    compatChecked = true;
+                    int64_t compatCnt = 0;
+                    if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
+                        localInput = ws.compatBuf.data();
+                        len = ws.compatBuf.size();
+                        localReplaceCount = compatCnt;
+                        useOverflow = (len != rawLen);
+                        ws.sb.clear();
+                        goto restart_jieba;
                     }
                 }
-                i += 1;
-                continue;
-            }
-
-            // Multi-char segment: check exact OpenCC phrase match first
-            TrieNode* cached = routeNode[i];
-            if (cached && cached->HasValue()) {
-                bool changed = (cached->valueLen != wLen) ||
-                               (std::memcmp(cached->valuePtr, localInput + i, wLen * sizeof(char16_t)) != 0);
-                if (changed) ++localReplaceCount;
-                if (useOverflow) {
-                    appendSb(cached->valuePtr, cached->valueLen);
-                } else if (cached->valueLen == wLen) {
-                    std::memcpy(chunkOut + i, cached->valuePtr, wLen * sizeof(char16_t));
-                } else {
-                    useOverflow = true;
-                    if (i > 0) appendSb(chunkOut, i);
-                    appendSb(cached->valuePtr, cached->valueLen);
-                }
-                i += wLen;
-                continue;
-            }
-
-            // No exact phrase -> run clean FMM inside the segment boundary only (never clobbers ws.sb!)
-            const uint64_t* m1 = compactMask1_.data();
-            const uint64_t* m2 = compactMask2_.data();
-            size_t sub = 0;
-            while (sub < wLen) {
-                size_t pos = i + sub;
-                char16_t ch = localInput[pos];
-                int32_t e = fTbl[ch];
-                if (e >= 0 && e != FAST_COMPAT_FLAG) {
-                    char16_t outCh = static_cast<char16_t>(e);
-                    localReplaceCount += (e >> 16) & 1;
-                    if (useOverflow) ws.sb.push_back(outCh);
-                    else chunkOut[pos] = outCh;
-                    ++sub;
+                if (!hasLowRoot_ && fc < FAST_SKIP_LIMIT) {
+                    double rs = routeScore[idx + 1];
+                    routeScore[idx] = rs;
+                    routeLen[idx] = 1;
+                    routeNode[idx] = nullptr;
+                    while (idx > 0 && subIn[idx - 1] < FAST_SKIP_LIMIT) {
+                        --idx;
+                        routeScore[idx] = rs;
+                        routeLen[idx] = 1;
+                        routeNode[idx] = nullptr;
+                    }
                     continue;
                 }
-                if ((e & FAST_TRIE_ONLY_BIT) != 0 && (e & FAST_FULL_COMPLEX_BIT) == 0) {
-                    if (sub + 1 >= wLen) {
-                        char16_t outCh = static_cast<char16_t>(e);
-                        localReplaceCount += (e >> 16) & 1;
-                        if (useOverflow) ws.sb.push_back(outCh);
-                        else chunkOut[pos] = outCh;
-                        ++sub;
-                        break;
-                    }
-                    char16_t nc = localInput[pos + 1];
-                    int32_t mIdx = (e >> FAST_MASK_IDX_SHIFT) & FAST_MASK_IDX_MASK;
-                    if ((m1[mIdx] & (1ULL << (nc & 63))) == 0 ||
-                        (m2[mIdx] & (1ULL << ((nc >> 6) & 63))) == 0) {
-                        char16_t outCh = static_cast<char16_t>(e);
-                        localReplaceCount += (e >> 16) & 1;
-                        if (useOverflow) ws.sb.push_back(outCh);
-                        else chunkOut[pos] = outCh;
-                        ++sub;
+
+                // Treat a valid UTF-16 surrogate pair as an indivisible minimum unit of length 2
+                // so non-BMP chars (e.g. 𨱔, 𬬻, 𰾄) are never split in half during Jieba DP.
+                if (idx + 1 < subLen && fc >= 0xD800 && fc <= 0xDBFF) {
+                    char16_t lc = subIn[idx + 1];
+                    if (lc >= 0xDC00 && lc <= 0xDFFF) {
+                        TrieNode* highNode = roots[fc];
+                        TrieNode* pairNode = highNode ? highNode->FindChild(lc) : nullptr;
+                        if (!pairNode) {
+                            routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 2];
+                            routeLen[idx] = 2;
+                            routeNode[idx] = nullptr;
+                            continue;
+                        }
+                        double singleW = pairNode->isJiebaWord ? pairNode->logFreq : jiebaMinWeight_;
+                        double bestScore = singleW + routeScore[idx + 2];
+                        uint16_t bestLen = 2;
+                        TrieNode* bestNode = pairNode;
+
+                        if (pairNode->fastMask1 != 0 && idx + 2 < subLen) {
+                            TrieNode* curr = pairNode;
+                            size_t j = idx + 2;
+                            while (j < subLen && curr->fastMask1 != 0 && (j + 1 - idx) <= 65535) {
+                                char16_t nc = subIn[j];
+                                if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                    (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                                TrieNode* nxt = curr->FindChild(nc);
+                                if (!nxt) break;
+                                curr = nxt;
+                                if (curr->isJiebaWord) {
+                                    double sc = curr->logFreq + routeScore[j + 1];
+                                    if (sc > bestScore) {
+                                        bestScore = sc;
+                                        bestLen = static_cast<uint16_t>(j + 1 - idx);
+                                        bestNode = curr;
+                                    }
+                                }
+                                ++j;
+                            }
+                        }
+                        routeScore[idx] = bestScore;
+                        routeLen[idx] = bestLen;
+                        routeNode[idx] = bestNode;
                         continue;
                     }
                 }
-                TrieNode* fNode = roots[ch];
-                size_t mLen = 0;
-                const char16_t* mPtr = nullptr;
-                size_t mTLen = 0;
-                if (fNode) {
-                    if (fNode->HasValue()) { mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen; }
-                    if (fNode->fastMask1 != 0 && sub + 1 < wLen) {
-                        TrieNode* cur = fNode;
-                        size_t scan = 1;
-                        while (sub + scan < wLen) {
-                            char16_t nc = localInput[pos + scan];
-                            if ((cur->fastMask1 & (1ULL << (nc & 63))) == 0 ||
-                                (cur->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
-                            TrieNode* nxtN = cur->FindChild(nc);
-                            if (!nxtN) break;
-                            cur = nxtN;
-                            if (cur->HasValue()) { mLen = scan + 1; mPtr = cur->valuePtr; mTLen = cur->valueLen; }
-                            if (cur->fastMask1 == 0) break;
-                            ++scan;
+
+                TrieNode* node = roots[fc];
+                if (!node) {
+                    routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 1];
+                    routeLen[idx] = 1;
+                    routeNode[idx] = nullptr;
+                    continue;
+                }
+
+                double singleW = node->isJiebaWord ? node->logFreq : jiebaMinWeight_;
+                double bestScore = singleW + routeScore[idx + 1];
+                uint16_t bestLen = 1;
+                TrieNode* bestNode = node;
+
+                if (node->fastMask1 == 0 || idx + 1 >= subLen) {
+                    routeScore[idx] = bestScore;
+                    routeLen[idx] = bestLen;
+                    routeNode[idx] = bestNode;
+                    continue;
+                }
+
+                TrieNode* curr = node;
+                size_t j = idx + 1;
+                while (j < subLen && curr->fastMask1 != 0 && (j + 1 - idx) <= 65535) {
+                    char16_t nc = subIn[j];
+                    if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                        (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                    TrieNode* nxt = curr->FindChild(nc);
+                    if (!nxt) break;
+                    curr = nxt;
+                    if (curr->isJiebaWord) {
+                        double sc = curr->logFreq + routeScore[j + 1];
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestLen = static_cast<uint16_t>(j + 1 - idx);
+                            bestNode = curr;
                         }
                     }
+                    ++j;
                 }
-                if (mPtr) {
-                    bool changed = (mTLen != mLen) ||
-                                   (std::memcmp(mPtr, localInput + pos, mLen * sizeof(char16_t)) != 0);
-                    if (changed) ++localReplaceCount;
-                    if (useOverflow) {
-                        appendSb(mPtr, mTLen);
-                    } else if (mTLen == mLen) {
-                        std::memcpy(chunkOut + pos, mPtr, mTLen * sizeof(char16_t));
-                    } else {
-                        useOverflow = true;
-                        if (pos > 0) appendSb(chunkOut, pos);
-                        appendSb(mPtr, mTLen);
+                routeScore[idx] = bestScore;
+                routeLen[idx] = bestLen;
+                routeNode[idx] = bestNode;
+            }
+
+            // Stage 1.5: HMM Viterbi on consecutive OOV single CJK characters (0x4E00~0x9FFF)
+            if (hmm_) {
+                size_t ptr = 0;
+                while (ptr < subLen) {
+                    if (!hasLowRoot_ && subIn[ptr] < FAST_SKIP_LIMIT) {
+                        while (ptr + 3 < subLen &&
+                               (subIn[ptr] | subIn[ptr + 1] | subIn[ptr + 2] | subIn[ptr + 3]) < FAST_SKIP_LIMIT) {
+                            ptr += 4;
+                        }
+                        while (ptr < subLen && subIn[ptr] < FAST_SKIP_LIMIT) ++ptr;
+                        continue;
                     }
-                    sub += mLen;
-                } else {
-                    if (useOverflow) ws.sb.push_back(ch);
-                    else chunkOut[pos] = ch;
-                    ++sub;
+                    size_t wL = routeLen[ptr];
+                    if (wL == 0) wL = 1;
+                    size_t nxt = ptr + wL;
+                    char16_t ch = subIn[ptr];
+                    if (wL == 1 && ch >= 0x4E00 && ch <= 0x9FFF) {
+                        size_t endPtr = nxt;
+                        while (endPtr < subLen && (endPtr - ptr) < kMaxViterbiRun) {
+                            size_t w2 = routeLen[endPtr];
+                            if (w2 == 0) w2 = 1;
+                            char16_t c2 = subIn[endPtr];
+                            if (w2 == 1 && c2 >= 0x4E00 && c2 <= 0x9FFF) endPtr += w2;
+                            else break;
+                        }
+                        if (endPtr - ptr > 1) {
+                            RunViterbi(hmm_.get(), ws, subIn, ptr, endPtr - ptr);
+                        }
+                        ptr = endPtr;
+                    } else {
+                        ptr = nxt;
+                    }
                 }
             }
-            i += wLen;
+
+            // Stage 2: Convert each segmented word directly using single-pass OpenCC table
+            size_t i = 0;
+            while (i < subLen) {
+                if (!hasLowRoot_ && subIn[i] < FAST_SKIP_LIMIT) {
+                    size_t startI = i;
+                    while (i + 3 < subLen &&
+                           (subIn[i] | subIn[i + 1] | subIn[i + 2] | subIn[i + 3]) < FAST_SKIP_LIMIT) {
+                        i += 4;
+                    }
+                    while (i < subLen && subIn[i] < FAST_SKIP_LIMIT) ++i;
+                    size_t runLen = i - startI;
+                    if (useOverflow) appendSb(subIn + startI, runLen);
+                    else std::memcpy(chunkOut + subStart + startI, subIn + startI, runLen * sizeof(char16_t));
+                    continue;
+                }
+
+                size_t wLen = routeLen[i];
+                if (wLen == 0) wLen = 1;
+                if (i + wLen > subLen) wLen = subLen - i;
+                char16_t fc = subIn[i];
+                size_t gOut = subStart + i;
+
+                if (wLen == 1) {
+                    int32_t entry = fTbl[fc];
+                    if (entry >= 0 && entry != FAST_COMPAT_FLAG) {
+                        char16_t outCh = static_cast<char16_t>(entry);
+                        localReplaceCount += (entry >> 16) & 1;
+                        if (useOverflow) ws.sb.push_back(outCh);
+                        else chunkOut[gOut] = outCh;
+                    } else {
+                        TrieNode* rn = roots[fc];
+                        if (rn && rn->HasValue()) {
+                            bool changed = (rn->valueLen != 1) || (rn->valuePtr[0] != fc);
+                            if (changed) ++localReplaceCount;
+                            if (useOverflow) {
+                                appendSb(rn->valuePtr, rn->valueLen);
+                            } else if (rn->valueLen == 1) {
+                                chunkOut[gOut] = rn->valuePtr[0];
+                            } else {
+                                useOverflow = true;
+                                if (gOut > 0) appendSb(chunkOut, gOut);
+                                appendSb(rn->valuePtr, rn->valueLen);
+                            }
+                        } else {
+                            if (useOverflow) ws.sb.push_back(fc);
+                            else chunkOut[gOut] = fc;
+                        }
+                    }
+                    i += 1;
+                    continue;
+                }
+
+                // Multi-char segment (or indivisible UTF-16 surrogate pair): check exact OpenCC match first
+                TrieNode* cached = routeNode[i];
+                if (cached && cached->HasValue()) {
+                    bool changed = (cached->valueLen != wLen) ||
+                                   (std::memcmp(cached->valuePtr, subIn + i, wLen * sizeof(char16_t)) != 0);
+                    if (changed) ++localReplaceCount;
+                    if (useOverflow) {
+                        appendSb(cached->valuePtr, cached->valueLen);
+                    } else if (cached->valueLen == wLen) {
+                        std::memcpy(chunkOut + gOut, cached->valuePtr, wLen * sizeof(char16_t));
+                    } else {
+                        useOverflow = true;
+                        if (gOut > 0) appendSb(chunkOut, gOut);
+                        appendSb(cached->valuePtr, cached->valueLen);
+                    }
+                    i += wLen;
+                    continue;
+                }
+
+                // No exact phrase -> run clean FMM inside the segment boundary only (never clobbers ws.sb!)
+                const uint64_t* m1 = compactMask1_.data();
+                const uint64_t* m2 = compactMask2_.data();
+                size_t sub = 0;
+                while (sub < wLen) {
+                    size_t pos = i + sub;
+                    size_t gPos = subStart + pos;
+                    char16_t ch = subIn[pos];
+                    int32_t e = fTbl[ch];
+                    if (e >= 0 && e != FAST_COMPAT_FLAG) {
+                        char16_t outCh = static_cast<char16_t>(e);
+                        localReplaceCount += (e >> 16) & 1;
+                        if (useOverflow) ws.sb.push_back(outCh);
+                        else chunkOut[gPos] = outCh;
+                        ++sub;
+                        continue;
+                    }
+                    if ((e & FAST_TRIE_ONLY_BIT) != 0 && (e & FAST_FULL_COMPLEX_BIT) == 0) {
+                        if (sub + 1 >= wLen) {
+                            char16_t outCh = static_cast<char16_t>(e);
+                            localReplaceCount += (e >> 16) & 1;
+                            if (useOverflow) ws.sb.push_back(outCh);
+                            else chunkOut[gPos] = outCh;
+                            ++sub;
+                            break;
+                        }
+                        char16_t nc = subIn[pos + 1];
+                        int32_t mIdx = (e >> FAST_MASK_IDX_SHIFT) & FAST_MASK_IDX_MASK;
+                        if ((m1[mIdx] & (1ULL << (nc & 63))) == 0 ||
+                            (m2[mIdx] & (1ULL << ((nc >> 6) & 63))) == 0) {
+                            char16_t outCh = static_cast<char16_t>(e);
+                            localReplaceCount += (e >> 16) & 1;
+                            if (useOverflow) ws.sb.push_back(outCh);
+                            else chunkOut[gPos] = outCh;
+                            ++sub;
+                            continue;
+                        }
+                    }
+                    TrieNode* fNode = roots[ch];
+                    size_t mLen = 0;
+                    const char16_t* mPtr = nullptr;
+                    size_t mTLen = 0;
+                    if (fNode) {
+                        if (fNode->HasValue()) { mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen; }
+                        if (fNode->fastMask1 != 0 && sub + 1 < wLen) {
+                            TrieNode* cur = fNode;
+                            size_t scan = 1;
+                            while (sub + scan < wLen) {
+                                char16_t nc = subIn[pos + scan];
+                                if ((cur->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                    (cur->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                                TrieNode* nxtN = cur->FindChild(nc);
+                                if (!nxtN) break;
+                                cur = nxtN;
+                                if (cur->HasValue()) { mLen = scan + 1; mPtr = cur->valuePtr; mTLen = cur->valueLen; }
+                                if (cur->fastMask1 == 0) break;
+                                ++scan;
+                            }
+                        }
+                    }
+                    if (mPtr) {
+                        bool changed = (mTLen != mLen) ||
+                                       (std::memcmp(mPtr, subIn + pos, mLen * sizeof(char16_t)) != 0);
+                        if (changed) ++localReplaceCount;
+                        if (useOverflow) {
+                            appendSb(mPtr, mTLen);
+                        } else if (mTLen == mLen) {
+                            std::memcpy(chunkOut + gPos, mPtr, mTLen * sizeof(char16_t));
+                        } else {
+                            useOverflow = true;
+                            if (gPos > 0) appendSb(chunkOut, gPos);
+                            appendSb(mPtr, mTLen);
+                        }
+                        sub += mLen;
+                    } else {
+                        if (useOverflow) ws.sb.push_back(ch);
+                        else chunkOut[gPos] = ch;
+                        ++sub;
+                    }
+                }
+                i += wLen;
+            }
+
+            subStart = subEnd;
         }
     }
 };

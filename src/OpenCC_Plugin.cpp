@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.6
+// Version: 0.0.6.7
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -48,8 +48,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.6";
-static constexpr const char*    kPluginVersionA = "0.0.6.6";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.6.7";
+static constexpr const char*    kPluginVersionA = "0.0.6.7";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
@@ -430,7 +430,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.6");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.7");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
             SetDlgItemTextW(hDlg, IDC_LBL_THREADS, PickLang(lid, L"Threads:", L"執行緒：", L"线程："));
             {
