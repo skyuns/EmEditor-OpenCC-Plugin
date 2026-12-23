@@ -38,6 +38,8 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #define IDC_LV_DICTS                1014
 #define IDC_LBL_VERSION             1015
 #define IDC_LNK_GITHUB              1016
+#define IDC_LBL_THREADS             1017
+#define IDC_CMB_THREADS             1018
 
 #ifdef OPENCC_MODE_T2S
 
@@ -56,8 +58,10 @@ BEGIN
     AUTOCHECKBOX    "", IDC_CHK_CAPS_ENABLES_EXT, 228, 119, 204, 22, BS_MULTILINE | BS_TOP
     GROUPBOX        "", IDC_GRP_DICTS, 10, 149, 428, 152
     CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 161, 412, 134
-    LTEXT           "", IDC_LBL_VERSION, 12, 311, 106, 12
-    CONTROL         "GitHub", IDC_LNK_GITHUB, "STATIC", SS_NOTIFY | WS_TABSTOP, 120, 311, 60, 12
+    LTEXT           "", IDC_LBL_VERSION, 12, 311, 96, 12
+    CONTROL         "GitHub", IDC_LNK_GITHUB, "STATIC", SS_NOTIFY | WS_TABSTOP, 110, 311, 32, 12
+    RTEXT           "", IDC_LBL_THREADS, 148, 311, 46, 12
+    COMBOBOX        IDC_CMB_THREADS, 198, 309, 122, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "OK", IDOK, 328, 309, 52, 16
     PUSHBUTTON      "Cancel", IDCANCEL, 386, 309, 52, 16
 END
@@ -74,14 +78,14 @@ IDR_DICT_TW_PHRASES_REV     RCDATA "../dict_builtin/TWPhrasesRev.txt"
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
-    IDS_STATUS_MESSAGE  "OpenCC Traditional (TW) to Simplified"
+    IDS_STATUS_MESSAGE  "OpenCC Traditional to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "0.0.6.5"
+    IDS_PLUGIN_VERSION  "0.0.6.6"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,6,5
- PRODUCTVERSION 0,0,6,5
+ FILEVERSION 0,0,6,6
+ PRODUCTVERSION 0,0,6,6
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -93,13 +97,13 @@ BEGIN
         BLOCK "000004b0"
         BEGIN
             VALUE "CompanyName", "skyuns\0"
-            VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional TW to Simplified)\0"
-            VALUE "FileVersion", "0.0.6.5\0"
+            VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional to Simplified)\0"
+            VALUE "FileVersion", "0.0.6.6\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.6.5\0"
+            VALUE "ProductVersion", "0.0.6.6\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -123,8 +127,10 @@ BEGIN
     AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 228, 92, 204, 14
     GROUPBOX        "", IDC_GRP_DICTS, 10, 115, 428, 162
     CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 127, 412, 144
-    LTEXT           "", IDC_LBL_VERSION, 12, 287, 106, 12
-    CONTROL         "GitHub", IDC_LNK_GITHUB, "STATIC", SS_NOTIFY | WS_TABSTOP, 120, 287, 60, 12
+    LTEXT           "", IDC_LBL_VERSION, 12, 287, 96, 12
+    CONTROL         "GitHub", IDC_LNK_GITHUB, "STATIC", SS_NOTIFY | WS_TABSTOP, 110, 287, 32, 12
+    RTEXT           "", IDC_LBL_THREADS, 148, 287, 46, 12
+    COMBOBOX        IDC_CMB_THREADS, 198, 285, 122, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     DEFPUSHBUTTON   "OK", IDOK, 328, 285, 52, 16
     PUSHBUTTON      "Cancel", IDCANCEL, 386, 285, 52, 16
 END
@@ -142,14 +148,14 @@ IDR_DICT_TW_PHRASES     RCDATA "../dict_builtin/TWPhrases.txt"
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
-    IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional (TW)"
+    IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "0.0.6.5"
+    IDS_PLUGIN_VERSION  "0.0.6.6"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,6,5
- PRODUCTVERSION 0,0,6,5
+ FILEVERSION 0,0,6,6
+ PRODUCTVERSION 0,0,6,6
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -161,13 +167,13 @@ BEGIN
         BLOCK "000004b0"
         BEGIN
             VALUE "CompanyName", "skyuns\0"
-            VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional TW)\0"
-            VALUE "FileVersion", "0.0.6.5\0"
+            VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional)\0"
+            VALUE "FileVersion", "0.0.6.6\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.6.5\0"
+            VALUE "ProductVersion", "0.0.6.6\0"
         END
     END
     BLOCK "VarFileInfo"

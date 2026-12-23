@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.5
+// Version: 0.0.6.6
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -48,11 +48,12 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.5";
-static constexpr const char*    kPluginVersionA = "0.0.6.5";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.6.6";
+static constexpr const char*    kPluginVersionA = "0.0.6.6";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
+static constexpr const wchar_t* kRegValueUseAllThreads   = L"UseAllThreads";
 #ifdef OPENCC_MODE_T2S
 static constexpr const wchar_t* kRegValuePreferBigJieba  = L"PreferBigJieba";
 static constexpr const wchar_t* kRegValueCapsEnablesExt  = L"CapsLockEnablesExt";
@@ -117,6 +118,8 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDC_LV_DICTS                1014
 #define IDC_LBL_VERSION             1015
 #define IDC_LNK_GITHUB              1016
+#define IDC_LBL_THREADS             1017
+#define IDC_CMB_THREADS             1018
 
 namespace {
 
@@ -125,6 +128,7 @@ std::atomic<bool> g_pinned{ false };
 std::atomic<HWND> g_hwndEmEditor{ nullptr };
 std::atomic<int>  g_normalizeCompatCache{ -1 }; // -1=unloaded, 0=skip compat, 1=normalize (default)
 std::atomic<int>  g_useCustomDictCache{ -1 };   // -1=unloaded, 0=OFF (default), 1=load custom dicts
+std::atomic<int>  g_useAllThreadsCache{ -1 };   // -1=unloaded, 0=cores-2 (default), 1=all cores
 #ifdef OPENCC_MODE_T2S
 std::atomic<int>  g_preferBigJiebaCache{ -1 };  // -1=unloaded, 0=jieba.dict.utf8 first (default), 1=dict.txt.big first
 std::atomic<int>  g_capsEnablesExtCache{ -1 };  // -1=unloaded, 0=inverted, 1=CapsLock ON enables Ext (default)
@@ -269,6 +273,27 @@ inline void SaveUseCustomDictPref(HWND hwndHint, bool enabled) {
     SaveBoolPref(hwndHint, kRegValueUseCustomDict, enabled, g_useCustomDictCache);
 }
 
+inline bool LoadUseAllThreadsPref(HWND hwndHint) {
+    return LoadBoolPref(hwndHint, kRegValueUseAllThreads, false, g_useAllThreadsCache);
+}
+
+inline void SaveUseAllThreadsPref(HWND hwndHint, bool enabled) {
+    SaveBoolPref(hwndHint, kRegValueUseAllThreads, enabled, g_useAllThreadsCache);
+}
+
+int DetectLogicalProcessors() {
+    SYSTEM_INFO sysInfo = {};
+    GetSystemInfo(&sysInfo);
+    int n = static_cast<int>(sysInfo.dwNumberOfProcessors);
+    return (n < 1) ? 1 : n;
+}
+
+int ComputeThreadCount(bool useAllThreads) {
+    int logical = DetectLogicalProcessors();
+    if (useAllThreads) return std::max(1, logical);
+    return std::max(1, std::min(logical, std::max(2, logical - 2)));
+}
+
 #ifdef OPENCC_MODE_T2S
 inline bool LoadPreferBigJiebaPref(HWND hwndHint) {
     return LoadBoolPref(hwndHint, kRegValuePreferBigJieba, false, g_preferBigJiebaCache);
@@ -310,6 +335,7 @@ struct PropsDlgCtx {
     UINT langId;
     bool normalizeCompat;
     bool useCustomDict;
+    bool useAllThreads;
     bool preferBigJieba;
     bool capsEnablesExt;
     HFONT hLinkFont = nullptr;
@@ -404,8 +430,30 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.5");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.6");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
+            SetDlgItemTextW(hDlg, IDC_LBL_THREADS, PickLang(lid, L"Threads:", L"執行緒：", L"线程："));
+            {
+                const int autoN = ComputeThreadCount(false);
+                const int allN  = ComputeThreadCount(true);
+                wchar_t autoBuf[64] = {};
+                wchar_t allBuf[64]  = {};
+                std::swprintf(autoBuf, 64, PickLang(lid,
+                    L"Auto (Cores - 2: %d)",
+                    L"自動（核心 - 2：%d）",
+                    L"自动（核心 - 2：%d）"), autoN);
+                std::swprintf(allBuf, 64, PickLang(lid,
+                    L"All Cores (%d)",
+                    L"全核心（%d）",
+                    L"全核心（%d）"), allN);
+                HWND hCmb = GetDlgItem(hDlg, IDC_CMB_THREADS);
+                if (hCmb) {
+                    SendMessageW(hCmb, CB_RESETCONTENT, 0, 0);
+                    SendMessageW(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(autoBuf));
+                    SendMessageW(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(allBuf));
+                    SendMessageW(hCmb, CB_SETCURSEL, ctx->useAllThreads ? 1 : 0, 0);
+                }
+            }
             HWND hLblVer = GetDlgItem(hDlg, IDC_LBL_VERSION);
             HWND hLnkGh = GetDlgItem(hDlg, IDC_LNK_GITHUB);
             if (hLblVer && hLnkGh) {
@@ -643,7 +691,8 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
     }
     case WM_CTLCOLORDLG:
     case WM_CTLCOLORSTATIC:
-    case WM_CTLCOLORBTN: {
+    case WM_CTLCOLORBTN:
+    case WM_CTLCOLORLISTBOX: {
         PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
         LRESULT lr = 0;
         if (ctx && ctx->hwndEditor && IsWindow(ctx->hwndEditor)) {
@@ -682,6 +731,9 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 SaveNormalizeCompatPref(ctx->hwndEditor, ctx->normalizeCompat);
                 ctx->useCustomDict = (IsDlgButtonChecked(hDlg, IDC_CHK_USE_CUSTOM_DICT) == BST_CHECKED);
                 SaveUseCustomDictPref(ctx->hwndEditor, ctx->useCustomDict);
+                LRESULT sel = SendDlgItemMessageW(hDlg, IDC_CMB_THREADS, CB_GETCURSEL, 0, 0);
+                ctx->useAllThreads = (sel == 1);
+                SaveUseAllThreadsPref(ctx->hwndEditor, ctx->useAllThreads);
 #ifdef OPENCC_MODE_T2S
                 ctx->preferBigJieba = (IsDlgButtonChecked(hDlg, IDC_CHK_PREFER_BIG_JIEBA) == BST_CHECKED);
                 SavePreferBigJiebaPref(ctx->hwndEditor, ctx->preferBigJieba);
@@ -948,11 +1000,8 @@ void RunPluginConversion(HWND hwndView) {
 
     const UINT langId = static_cast<UINT>(Editor_Info(hwndView, EI_GET_LANGUAGE, 0));
 
-    SYSTEM_INFO sysInfo = {};
-    GetSystemInfo(&sysInfo);
-    int threadCount = static_cast<int>(sysInfo.dwNumberOfProcessors) - 2;
-    if (threadCount < 2) threadCount = 2;
-    if (threadCount > 14) threadCount = 14;
+    const bool useAllThreads = LoadUseAllThreadsPref(hwndView);
+    const int threadCount = ComputeThreadCount(useAllThreads);
 
     try {
         opencc_ee::EngineConfig cfg;
@@ -1644,11 +1693,11 @@ extern "C" void __stdcall OnEvents(HWND hwndView, UINT /*nEvent*/, LPARAM /*lPar
 }
 
 extern "C" UINT __stdcall GetMenuTextID() {
-    return IDS_MENU_TEXT;
+    return 0;
 }
 
 extern "C" UINT __stdcall GetStatusMessageID() {
-    return IDS_STATUS_MESSAGE;
+    return 0;
 }
 
 extern "C" UINT __stdcall GetBitmapID() {
@@ -1668,12 +1717,13 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
     case EP_GET_VERSIONA:
         return CopyStringA(reinterpret_cast<LPSTR>(lParam), static_cast<size_t>(wParam), kPluginVersionA);
     case EP_GET_MENU_TEXT:
-        return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
-                           kIsT2S ? L"OpenCC 繁(台)轉簡 (T2S)" : L"OpenCC 簡轉繁(台) (S2T)");
-    case EP_GET_STATUS_MESSAGE:
-        return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam),
-                           kIsT2S ? L"OpenCC Plugin: Traditional (TW) to Simplified (Ctrl: Jieba, Alt: skip TW, Shift: TW2SP, CapsLock: Ext)"
-                                  : L"OpenCC Plugin: Simplified to Traditional (TW) (Ctrl: Jieba, Alt: skip TW, Shift: S2TWP)");
+    case EP_GET_STATUS_MESSAGE: {
+        const UINT lid = QueryUiLangId(hwnd);
+        const wchar_t* label = kIsT2S
+            ? PickLang(lid, L"OpenCC Traditional to Simplified", L"OpenCC 繁轉簡", L"OpenCC 繁转简")
+            : PickLang(lid, L"OpenCC Simplified to Traditional", L"OpenCC 簡轉繁", L"OpenCC 简转繁");
+        return CopyStringW(reinterpret_cast<LPWSTR>(lParam), static_cast<size_t>(wParam), label);
+    }
     case EP_GET_BITMAP:
         return (wParam & BITMAP_LARGE) ? IDB_ICON_24 : IDB_ICON_16;
     case EP_GET_MASK:
@@ -1694,6 +1744,7 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
         ctx.langId = QueryUiLangId(ctx.hwndEditor);
         ctx.normalizeCompat = LoadNormalizeCompatPref(ctx.hwndEditor);
         ctx.useCustomDict = LoadUseCustomDictPref(ctx.hwndEditor);
+        ctx.useAllThreads = LoadUseAllThreadsPref(ctx.hwndEditor);
 #ifdef OPENCC_MODE_T2S
         ctx.preferBigJieba = LoadPreferBigJiebaPref(ctx.hwndEditor);
         ctx.capsEnablesExt = LoadCapsEnablesExtPref(ctx.hwndEditor);
