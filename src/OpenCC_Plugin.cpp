@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.4
+// Version: 0.0.6.5
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -48,8 +48,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.4";
-static constexpr const char*    kPluginVersionA = "0.0.6.4";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.6.5";
+static constexpr const char*    kPluginVersionA = "0.0.6.5";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
@@ -404,7 +404,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.4");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.5");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
             HWND hLblVer = GetDlgItem(hDlg, IDC_LBL_VERSION);
             HWND hLnkGh = GetDlgItem(hDlg, IDC_LNK_GITHUB);
@@ -425,33 +425,33 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             SetDlgItemTextW(hDlg, IDC_CHK_NORMALIZE_COMPAT, PickLang(
                 lid,
                 L"CJK Compatibility normalization (default ON)",
-                L"啟用 CJK 相容漢字正規化",
-                L"启用 CJK 兼容汉字归一化"
+                L"啟用 CJK 相容漢字正規化（預設開啟）",
+                L"启用 CJK 兼容汉字归一化（默认开启）"
             ));
             CheckDlgButton(hDlg, IDC_CHK_NORMALIZE_COMPAT, ctx->normalizeCompat ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_USE_CUSTOM_DICT, PickLang(
                 lid,
-                L"Enable custom dicts (*raw*.txt)",
-                L"啟用客製化詞庫（*raw*.txt）",
-                L"启用定制化词库（*raw*.txt）"
+                L"Enable custom dicts (default OFF)",
+                L"啟用客製化詞庫（預設關閉）",
+                L"启用定制化词库（默认关闭）"
             ));
             CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT, ctx->useCustomDict ? BST_CHECKED : BST_UNCHECKED);
 
 #ifdef OPENCC_MODE_T2S
             SetDlgItemTextW(hDlg, IDC_CHK_PREFER_BIG_JIEBA, PickLang(
                 lid,
-                L"Prefer dict.txt.big for Jieba",
-                L"優先載入 dict.txt.big 結巴詞典",
-                L"优先加载 dict.txt.big 结巴词典"
+                L"Prefer dict.txt.big for Jieba (default OFF)",
+                L"優先載入 dict.txt.big 結巴詞典（預設關閉）",
+                L"优先加载 dict.txt.big 结巴词典（默认关闭）"
             ));
             CheckDlgButton(hDlg, IDC_CHK_PREFER_BIG_JIEBA, ctx->preferBigJieba ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_CAPS_ENABLES_EXT, PickLang(
                 lid,
-                L"Caps Lock enables Ext (uncheck to invert)",
-                L"Caps Lock 啟用擴充字（取消則反轉）",
-                L"Caps Lock 启用扩展字（取消则反转）"
+                L"Disable Ext chars (default ON)\n[Caps Lock enables; uncheck to invert]",
+                L"停用擴充字（預設勾選）\n[開啟 Caps Lock 改為啟用；取消勾選則反轉]",
+                L"停用扩展字（默认勾选）\n[开启 Caps Lock 改为启用；取消勾选则反转]"
             ));
             CheckDlgButton(hDlg, IDC_CHK_CAPS_ENABLES_EXT, ctx->capsEnablesExt ? BST_CHECKED : BST_UNCHECKED);
 #endif
