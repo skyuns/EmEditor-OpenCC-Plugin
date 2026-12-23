@@ -1,6 +1,6 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.5**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.6.6**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 最新官方詞庫與標準 `cppjieba` 分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁轉簡）與 `OpenCC_S2T.dll`（簡轉繁），無需安裝任何 `.jsee` 巨集或額外執行環境。
@@ -104,7 +104,7 @@ EmEditor\PlugIns\
     └── user.dict.utf8                         # 使用者自訂分詞詞典（永不過濾）
 ```
 
-> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）採單頁緊湊排版（可完整顯示於 `1366 × 768` 解析度免捲軸），提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，`OpenCC_T2S.dll` 另有「優先載入 dict.txt.big 結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。
+> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）採單頁緊湊排版（可完整顯示於 `1366 × 768` 解析度免捲軸），提供完整操作與檔案用途說明；兩個 DLL 皆提供各自獨立保存的「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）開關，底部亦提供「執行緒」切換選單（預設 `自動（核心 - 2）`，可切換 `全核心`，顯示當下偵測到的邏輯核心數）；`OpenCC_T2S.dll` 另有「優先載入 dict.txt.big 結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與 `Caps Lock` 擴充字反轉勾選設定（由 EmEditor 原生 Registry / `eePlugins.ini` 保存）。工具列按鈕懸浮提示會依 EmEditor 介面語言自動切換（繁中／簡中／英文），圖示全語系共用清晰版繁體「繁」「簡」。
 
 ### 客製化詞庫格式說明（`*rawPhraseExpandedData.txt` / `*rawExceptionData.txt`）
 - **編碼**：UTF-8（`LF` / `CRLF` 換行皆可）。
