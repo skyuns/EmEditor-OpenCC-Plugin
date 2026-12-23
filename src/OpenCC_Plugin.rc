@@ -37,27 +37,29 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #define IDC_GRP_DICTS               1013
 #define IDC_LV_DICTS                1014
 #define IDC_LBL_VERSION             1015
+#define IDC_LNK_GITHUB              1016
 
 #ifdef OPENCC_MODE_T2S
 
-// Properties Dialog (Option A: single-page 3-section layout, localized at runtime)
-IDD_PROPERTIES DIALOGEX 0, 0, 448, 384
+// Properties Dialog (Option A: compact single-page 2x2 options for 1366x768, no scroll)
+IDD_PROPERTIES DIALOGEX 0, 0, 448, 324
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "OpenCC T2S - Properties"
 FONT 9, "Segoe UI"
 BEGIN
-    GROUPBOX        "", IDC_GRP_USAGE, 10, 8, 428, 83
-    CONTROL         "", IDC_LV_SHORTCUTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 21, 412, 63
-    GROUPBOX        "", IDC_GRP_OPTIONS, 10, 97, 428, 96
-    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 20, 111, 408, 14
-    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 20, 128, 408, 14
-    AUTOCHECKBOX    "", IDC_CHK_PREFER_BIG_JIEBA, 20, 145, 408, 14
-    AUTOCHECKBOX    "", IDC_CHK_CAPS_ENABLES_EXT, 20, 162, 408, 24, BS_MULTILINE | BS_TOP
-    GROUPBOX        "", IDC_GRP_DICTS, 10, 199, 428, 154
-    CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 212, 412, 134
-    LTEXT           "", IDC_LBL_VERSION, 12, 363, 220, 12
-    DEFPUSHBUTTON   "OK", IDOK, 328, 361, 52, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 386, 361, 52, 16
+    GROUPBOX        "", IDC_GRP_USAGE, 10, 6, 428, 79
+    CONTROL         "", IDC_LV_SHORTCUTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 17, 412, 63
+    GROUPBOX        "", IDC_GRP_OPTIONS, 10, 89, 428, 49
+    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 20, 102, 200, 14
+    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 228, 102, 202, 14
+    AUTOCHECKBOX    "", IDC_CHK_PREFER_BIG_JIEBA, 20, 119, 200, 14
+    AUTOCHECKBOX    "", IDC_CHK_CAPS_ENABLES_EXT, 228, 119, 202, 14
+    GROUPBOX        "", IDC_GRP_DICTS, 10, 142, 428, 152
+    CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 154, 412, 134
+    LTEXT           "", IDC_LBL_VERSION, 12, 304, 106, 12
+    CONTROL         "GitHub", IDC_LNK_GITHUB, "STATIC", SS_NOTIFY | WS_TABSTOP, 120, 304, 60, 12
+    DEFPUSHBUTTON   "OK", IDOK, 328, 302, 52, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 386, 302, 52, 16
 END
 
 IDB_ICON_16 BITMAP "icon_t2s_16.bmp"
@@ -74,12 +76,12 @@ BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
     IDS_STATUS_MESSAGE  "OpenCC Traditional (TW) to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "0.0.6.3"
+    IDS_PLUGIN_VERSION  "0.0.6.4"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,6,3
- PRODUCTVERSION 0,0,6,3
+ FILEVERSION 0,0,6,4
+ PRODUCTVERSION 0,0,6,4
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -92,12 +94,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional TW to Simplified)\0"
-            VALUE "FileVersion", "0.0.6.3\0"
+            VALUE "FileVersion", "0.0.6.4\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.6.3\0"
+            VALUE "ProductVersion", "0.0.6.4\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -108,22 +110,23 @@ END
 
 #else
 
-// Properties Dialog (Option A: single-page 3-section layout for S2T)
-IDD_PROPERTIES DIALOGEX 0, 0, 448, 338
+// Properties Dialog (Option A: compact single-page 1x2 options for S2T, fits 1366x768)
+IDD_PROPERTIES DIALOGEX 0, 0, 448, 307
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "OpenCC S2T - Properties"
 FONT 9, "Segoe UI"
 BEGIN
-    GROUPBOX        "", IDC_GRP_USAGE, 10, 8, 428, 73
-    CONTROL         "", IDC_LV_SHORTCUTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 21, 412, 53
-    GROUPBOX        "", IDC_GRP_OPTIONS, 10, 87, 428, 50
-    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 20, 101, 408, 14
-    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 20, 118, 408, 14
-    GROUPBOX        "", IDC_GRP_DICTS, 10, 143, 428, 164
-    CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 156, 412, 144
-    LTEXT           "", IDC_LBL_VERSION, 12, 317, 220, 12
-    DEFPUSHBUTTON   "OK", IDOK, 328, 315, 52, 16
-    PUSHBUTTON      "Cancel", IDCANCEL, 386, 315, 52, 16
+    GROUPBOX        "", IDC_GRP_USAGE, 10, 6, 428, 69
+    CONTROL         "", IDC_LV_SHORTCUTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 17, 412, 53
+    GROUPBOX        "", IDC_GRP_OPTIONS, 10, 79, 428, 32
+    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 20, 92, 200, 14
+    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 228, 92, 202, 14
+    GROUPBOX        "", IDC_GRP_DICTS, 10, 115, 428, 162
+    CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 127, 412, 144
+    LTEXT           "", IDC_LBL_VERSION, 12, 287, 106, 12
+    CONTROL         "GitHub", IDC_LNK_GITHUB, "STATIC", SS_NOTIFY | WS_TABSTOP, 120, 287, 60, 12
+    DEFPUSHBUTTON   "OK", IDOK, 328, 285, 52, 16
+    PUSHBUTTON      "Cancel", IDCANCEL, 386, 285, 52, 16
 END
 
 IDB_ICON_16 BITMAP "icon_s2t_16.bmp"
@@ -141,12 +144,12 @@ BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
     IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional (TW)"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "0.0.6.3"
+    IDS_PLUGIN_VERSION  "0.0.6.4"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,6,3
- PRODUCTVERSION 0,0,6,3
+ FILEVERSION 0,0,6,4
+ PRODUCTVERSION 0,0,6,4
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -159,12 +162,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional TW)\0"
-            VALUE "FileVersion", "0.0.6.3\0"
+            VALUE "FileVersion", "0.0.6.4\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.6.3\0"
+            VALUE "ProductVersion", "0.0.6.4\0"
         END
     END
     BLOCK "VarFileInfo"

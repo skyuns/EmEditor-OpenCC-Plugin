@@ -17,7 +17,7 @@ build_one() {
         -Wl,--enable-stdcall-fixup -Wl,--kill-at -Wl,--gc-sections -s \
         OpenCC_Plugin.cpp "${RES_FILE}" exports.def \
         -o "../${OUT_DLL}" \
-        -luser32 -lkernel32 -ladvapi32
+        -luser32 -lkernel32 -ladvapi32 -lshell32 -lgdi32
     rm -f "${RES_FILE}"
     ls -lh "../${OUT_DLL}"
     echo "--- DLL Dependencies (${OUT_DLL}) ---"

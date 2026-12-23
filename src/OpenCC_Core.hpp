@@ -370,6 +370,7 @@ struct TrieNode {
     uint64_t fastMask2 = 0;
     double logFreq = -18.0;
     bool isJiebaWord = false;
+    uint8_t segFlags = 0; // 0x01=SEG_WORD, 0x02=CROSS_CHECK, 0x04=SEG_PREFIX
 
     // Inline compact child storage: 0 -> 1 -> 4 -> open-addressed hash table
     uint8_t mode = 0; // 0=empty, 1=single, 2=small4, 3=hash
@@ -1113,19 +1114,10 @@ public:
                 }
             }
 
-            // Stage 2: Add base T -> S (applying exceptions, skipping keys already set by Stage 1)
-            for (const auto& kv : baseTS) {
-                if (finalDict.find(kv.first) != finalDict.end()) continue;
-                auto ex = exceptionMap.find(kv.first);
-                if (ex != exceptionMap.end()) {
-                    if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
-                } else if (shouldKeep(kv.first, kv.second)) {
-                    finalDict.emplace(kv.first, kv.second);
-                }
-            }
-
+            // Stage 1b (when !isAlt): TWVariantsRev single chars (tw -> t -> S)
+            // MUST run BEFORE Stage 2 baseTS (matching official tw2s.json / tw2sp.json:
+            // e.g. 鯰 -> 鮎 -> 鲇, 顎 -> 齶 -> 腭 instead of baseTS 鲶 / 颚).
             if (!cfg_.isAlt) {
-                // TWVariantsRev chars: tw -> t -> S
                 for (const auto& kv : twRevChar) {
                     std::u16string twKey(1, kv.first);
                     if (finalDict.find(twKey) != finalDict.end()) continue;
@@ -1138,6 +1130,20 @@ public:
                         if (sTarget != twKey) finalDict.emplace(std::move(twKey), std::move(sTarget));
                     }
                 }
+            }
+
+            // Stage 2: Add base T -> S (applying exceptions, skipping keys already set by Stage 1)
+            for (const auto& kv : baseTS) {
+                if (finalDict.find(kv.first) != finalDict.end()) continue;
+                auto ex = exceptionMap.find(kv.first);
+                if (ex != exceptionMap.end()) {
+                    if (shouldKeep(kv.first, ex->second)) finalDict.emplace(kv.first, ex->second);
+                } else if (shouldKeep(kv.first, kv.second)) {
+                    finalDict.emplace(kv.first, kv.second);
+                }
+            }
+
+            if (!cfg_.isAlt) {
                 // Phrase keys in baseTS containing any T char with a TW variant -> also add TW-spelled key!
                 std::unordered_map<char16_t, char16_t> twFwdChar;
                 ParseCharMap1to1(rawTwVar, false, twFwdChar);
@@ -1210,8 +1216,99 @@ public:
         mainArena_.reset(new TrieArena());
         rootNodes_.assign(65536, nullptr);
         hasLowRoot_ = false;
+        hasCrossCheck_ = false;
         for (const auto& kv : finalDict) {
             AddOpenccWord(kv.first, kv.second);
+        }
+
+        // 5b. Option D: Exact mmseg boundary guard for non-Jieba !isAlt modes
+        //     (s2tw / s2twp / tw2s / tw2sp) — matches official OpenCC two-stage mmseg.
+        if (!cfg_.isAlt && !effectiveJieba) {
+            std::unordered_set<std::u16string> segWordSet;
+            segWordSet.reserve(cfg_.isT2S ? 1024 : 65536);
+            auto collectDictKeys = [](const std::u16string& data, std::unordered_set<std::u16string>& out) {
+                size_t pos = 0, len = data.size();
+                while (pos < len) {
+                    size_t nl = data.find(u'\n', pos);
+                    if (nl == std::u16string::npos) nl = len;
+                    size_t ce = nl;
+                    if (ce > pos && data[ce - 1] == u'\r') --ce;
+                    size_t a = pos;
+                    while (a < ce && (data[a] == u' ' || data[a] == u'\t')) ++a;
+                    if (a < ce && data[a] != u'#') {
+                        size_t tab = data.find(u'\t', pos);
+                        if (tab != std::u16string::npos && tab < ce) {
+                            std::u16string k = TrimUtf16(data.substr(pos, tab - pos));
+                            if (!k.empty()) out.insert(std::move(k));
+                        }
+                    }
+                    pos = (nl < len) ? (nl + 1) : len;
+                }
+            };
+            collectDictKeys(rawPhrases, segWordSet);
+            if (!cfg_.isT2S && !rawRegionalPhrases.empty()) {
+                collectDictKeys(rawRegionalPhrases, segWordSet);
+            }
+
+            // Mark SEG_WORD and SEG_PREFIX directly on the main Trie
+            for (const auto& sk : segWordSet) {
+                char16_t fc = sk[0];
+                TrieNode* node = rootNodes_[fc];
+                if (!node) {
+                    node = mainArena_->AllocNode();
+                    rootNodes_[fc] = node;
+                }
+                for (size_t i = 1; i < sk.size(); ++i) {
+                    node->segFlags |= SEG_PREFIX_BIT;
+                    node = mainArena_->GetOrAddChild(node, sk[i]);
+                }
+                node->segFlags |= SEG_WORD_BIT;
+            }
+
+            // Never guard custom Block B / Block E overrides
+            std::unordered_set<std::u16string> phraseExpSet;
+            if (!rawPhraseExp.empty()) {
+                collectDictKeys(rawPhraseExp, phraseExpSet);
+            }
+
+            // Exact build-time pre-filter: mark CROSS_CHECK ONLY if a SEG_WORD can
+            // start at some offset j in [0, key.size()-1] (including a SEG_WORD that
+            // extends past the end of key, e.g. 低级 vs 级别!).
+            auto canBeSplitBySeg = [&](const std::u16string& key) -> bool {
+                const size_t kl = key.size();
+                for (size_t j = 0; j < kl; ++j) {
+                    TrieNode* curr = rootNodes_[key[j]];
+                    if (!curr) continue;
+                    if (curr->segFlags & SEG_WORD_BIT) return true;
+                    size_t p = j + 1;
+                    while (p < kl) {
+                        if ((curr->segFlags & SEG_PREFIX_BIT) == 0) break;
+                        curr = curr->FindChild(key[p]);
+                        if (!curr) break;
+                        if (curr->segFlags & SEG_WORD_BIT) return true;
+                        ++p;
+                    }
+                    if (curr && p == kl && (curr->segFlags & SEG_PREFIX_BIT)) return true;
+                }
+                return false;
+            };
+
+            for (const auto& kv : finalDict) {
+                if (kv.first.size() < 2) continue;
+                if (segWordSet.count(kv.first)) continue;
+                if (exceptionMap.count(kv.first)) continue;
+                if (phraseExpSet.count(kv.first)) continue;
+                if (!canBeSplitBySeg(kv.first)) continue;
+
+                TrieNode* node = rootNodes_[kv.first[0]];
+                for (size_t i = 1; node && i < kv.first.size(); ++i) {
+                    node = node->FindChild(kv.first[i]);
+                }
+                if (node) {
+                    node->segFlags |= CROSS_CHECK_BIT;
+                    hasCrossCheck_ = true;
+                }
+            }
         }
 
         // 6. Build L2 flat table + L1 compact lookahead masks BEFORE injecting Jieba words!
@@ -1363,6 +1460,11 @@ private:
     std::vector<uint32_t> compatP2_;
     bool hasCompatP2_ = false;
     bool hasLowRoot_ = false;
+    bool hasCrossCheck_ = false;
+
+    static constexpr uint8_t SEG_WORD_BIT    = 0x01;
+    static constexpr uint8_t CROSS_CHECK_BIT = 0x02;
+    static constexpr uint8_t SEG_PREFIX_BIT  = 0x04;
 
     std::vector<int32_t> fastTable_;
     std::vector<uint64_t> compactMask1_;
@@ -1945,12 +2047,27 @@ private:
             size_t matchLen = 0;
             const char16_t* matchPtr = nullptr;
             size_t matchTLen = 0;
+            uint8_t matchFlags = 0;
+
+            struct SegCand {
+                size_t len;
+                const char16_t* ptr;
+                uint32_t tlen;
+                uint8_t flags;
+            };
+            SegCand cands[16];
+            size_t candCount = 0;
+            const bool checkSeg = hasCrossCheck_;
 
             if (node) {
                 if (node->HasValue()) {
                     matchLen = 1;
                     matchPtr = node->valuePtr;
                     matchTLen = node->valueLen;
+                    matchFlags = node->segFlags;
+                    if (checkSeg) {
+                        cands[candCount++] = { 1, matchPtr, static_cast<uint32_t>(matchTLen), matchFlags };
+                    }
                 }
                 if (node->fastMask1 != 0 && i + 1 < len) {
                     TrieNode* curr = node;
@@ -1966,10 +2083,80 @@ private:
                             matchLen = (j - i) + 1;
                             matchPtr = curr->valuePtr;
                             matchTLen = curr->valueLen;
+                            matchFlags = curr->segFlags;
+                            if (checkSeg && candCount < 16) {
+                                cands[candCount++] = { matchLen, matchPtr, static_cast<uint32_t>(matchTLen), matchFlags };
+                            }
                         }
                         if (curr->fastMask1 == 0) break;
                         ++j;
                     }
+                }
+            }
+
+            if (checkSeg && matchPtr && (matchFlags & CROSS_CHECK_BIT)) {
+                auto hasSegMatchAt = [&](size_t pos) -> bool {
+                    const TrieNode* sc = roots[localInput[pos]];
+                    if (!sc) return false;
+                    if (sc->segFlags & SEG_WORD_BIT) return true;
+                    size_t p = pos + 1;
+                    while (p < len && (sc->segFlags & SEG_PREFIX_BIT)) {
+                        char16_t nc = localInput[p];
+                        if ((sc->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                            (sc->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) return false;
+                        sc = sc->FindChild(nc);
+                        if (!sc) return false;
+                        if (sc->segFlags & SEG_WORD_BIT) return true;
+                        ++p;
+                    }
+                    return false;
+                };
+                auto isCrossValid = [&](size_t candLen) -> bool {
+                    for (size_t k = 0; k < candLen; ++k) {
+                        if (hasSegMatchAt(i + k)) return false;
+                    }
+                    return true;
+                };
+
+                // Re-collect candidates dynamically if path had >16 valued nodes
+                bool accepted = false;
+                if (candCount == 16 && cands[15].len < matchLen) {
+                    std::vector<SegCand> fullCands;
+                    const TrieNode* w = roots[fc];
+                    if (w) {
+                        if (w->HasValue()) fullCands.push_back({ 1, w->valuePtr, w->valueLen, w->segFlags });
+                        for (size_t step = 1; step < matchLen && w->fastMask1 != 0; ++step) {
+                            w = w->FindChild(localInput[i + step]);
+                            if (!w) break;
+                            if (w->HasValue()) fullCands.push_back({ step + 1, w->valuePtr, w->valueLen, w->segFlags });
+                        }
+                    }
+                    for (size_t idx = fullCands.size(); idx-- > 0;) {
+                        const auto& c = fullCands[idx];
+                        if (!(c.flags & CROSS_CHECK_BIT) || isCrossValid(c.len)) {
+                            matchLen = c.len;
+                            matchPtr = c.ptr;
+                            matchTLen = c.tlen;
+                            accepted = true;
+                            break;
+                        }
+                    }
+                } else {
+                    for (size_t idx = candCount; idx-- > 0;) {
+                        const auto& c = cands[idx];
+                        if (!(c.flags & CROSS_CHECK_BIT) || isCrossValid(c.len)) {
+                            matchLen = c.len;
+                            matchPtr = c.ptr;
+                            matchTLen = c.tlen;
+                            accepted = true;
+                            break;
+                        }
+                    }
+                }
+                if (!accepted) {
+                    matchPtr = nullptr;
+                    matchLen = 0;
+                    matchTLen = 0;
                 }
             }
 

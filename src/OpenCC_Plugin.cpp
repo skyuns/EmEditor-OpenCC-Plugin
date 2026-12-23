@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.3
+// Version: 0.0.6.4
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -48,8 +48,9 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.3";
-static constexpr const char*    kPluginVersionA = "0.0.6.3";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.6.4";
+static constexpr const char*    kPluginVersionA = "0.0.6.4";
+static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
 #ifdef OPENCC_MODE_T2S
@@ -60,6 +61,7 @@ static constexpr const wchar_t* kRegValueCapsEnablesExt  = L"CapsLockEnablesExt"
 #include <windows.h>
 #include <windowsx.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
@@ -114,6 +116,7 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDC_GRP_DICTS               1013
 #define IDC_LV_DICTS                1014
 #define IDC_LBL_VERSION             1015
+#define IDC_LNK_GITHUB              1016
 
 namespace {
 
@@ -309,6 +312,7 @@ struct PropsDlgCtx {
     bool useCustomDict;
     bool preferBigJieba;
     bool capsEnablesExt;
+    HFONT hLinkFont = nullptr;
 };
 
 void PopulateTwoColListView(HWND hLv,
@@ -400,38 +404,54 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.3");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.4");
+            SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
+            HWND hLblVer = GetDlgItem(hDlg, IDC_LBL_VERSION);
+            HWND hLnkGh = GetDlgItem(hDlg, IDC_LNK_GITHUB);
+            if (hLblVer && hLnkGh) {
+                HFONT hBaseFont = reinterpret_cast<HFONT>(SendMessageW(hLblVer, WM_GETFONT, 0, 0));
+                if (hBaseFont) {
+                    LOGFONTW lf = {};
+                    if (GetObjectW(hBaseFont, sizeof(lf), &lf) > 0) {
+                        lf.lfUnderline = TRUE;
+                        ctx->hLinkFont = CreateFontIndirectW(&lf);
+                        if (ctx->hLinkFont) {
+                            SendMessageW(hLnkGh, WM_SETFONT, reinterpret_cast<WPARAM>(ctx->hLinkFont), TRUE);
+                        }
+                    }
+                }
+            }
 
             SetDlgItemTextW(hDlg, IDC_CHK_NORMALIZE_COMPAT, PickLang(
                 lid,
-                L"Enable CJK Compatibility Ideographs normalization (default ON, official OpenCC)",
-                L"啟用 CJK 相容漢字正規化（預設勾選，對齊官方 OpenCC）",
-                L"启用 CJK 兼容汉字归一化（默认勾选，对齐官方 OpenCC）"
+                L"CJK Compatibility normalization (default ON)",
+                L"啟用 CJK 相容漢字正規化",
+                L"启用 CJK 兼容汉字归一化"
             ));
             CheckDlgButton(hDlg, IDC_CHK_NORMALIZE_COMPAT, ctx->normalizeCompat ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_USE_CUSTOM_DICT, PickLang(
                 lid,
-                L"Enable custom dictionaries in dictionary\\ (default OFF; shows \"Custom\")",
-                L"啟用客製化詞庫（預設關閉；讀取 *raw*.txt 並於狀態列加註「客製」）",
-                L"启用定制化词库（默认关闭；读取 *raw*.txt 并于状态栏加注“定制”）"
+                L"Enable custom dicts (*raw*.txt)",
+                L"啟用客製化詞庫（*raw*.txt）",
+                L"启用定制化词库（*raw*.txt）"
             ));
             CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT, ctx->useCustomDict ? BST_CHECKED : BST_UNCHECKED);
 
 #ifdef OPENCC_MODE_T2S
             SetDlgItemTextW(hDlg, IDC_CHK_PREFER_BIG_JIEBA, PickLang(
                 lid,
-                L"Prefer dict.txt.big for Jieba (default OFF, official jieba.dict.utf8 first)",
-                L"優先載入 dict.txt.big 繁簡通用結巴詞典（預設關閉，對齊官方 jieba.dict.utf8）",
-                L"优先加载 dict.txt.big 繁简通用结巴词典（默认关闭，对齐官方 jieba.dict.utf8）"
+                L"Prefer dict.txt.big for Jieba",
+                L"優先載入 dict.txt.big 結巴詞典",
+                L"优先加载 dict.txt.big 结巴词典"
             ));
             CheckDlgButton(hDlg, IDC_CHK_PREFER_BIG_JIEBA, ctx->preferBigJieba ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_CAPS_ENABLES_EXT, PickLang(
                 lid,
-                L"Caps Lock ON enables extended characters (TSCharactersExt).\nUncheck to invert (ON by default; Caps Lock ON disables).",
-                L"開啟 Caps Lock 時啟用擴充字轉換（TSCharactersExt，預設勾選）。\n取消勾選可反轉（平常啟用，開啟 Caps Lock 時停用）。",
-                L"开启 Caps Lock 时启用扩展字转换（TSCharactersExt，默认勾选）。\n取消勾选可反转（平常启用，开启 Caps Lock 时停用）。"
+                L"Caps Lock enables Ext (uncheck to invert)",
+                L"Caps Lock 啟用擴充字（取消則反轉）",
+                L"Caps Lock 启用扩展字（取消则反转）"
             ));
             CheckDlgButton(hDlg, IDC_CHK_CAPS_ENABLES_EXT, ctx->capsEnablesExt ? BST_CHECKED : BST_UNCHECKED);
 #endif
@@ -625,14 +645,36 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
     case WM_CTLCOLORSTATIC:
     case WM_CTLCOLORBTN: {
         PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
+        LRESULT lr = 0;
         if (ctx && ctx->hwndEditor && IsWindow(ctx->hwndEditor)) {
-            LRESULT lr = Editor_Info(ctx->hwndEditor, EI_WM_CTLCOLOR, static_cast<LPARAM>(wParam));
+            lr = Editor_Info(ctx->hwndEditor, EI_WM_CTLCOLOR, static_cast<LPARAM>(wParam));
+        }
+        if (uMsg == WM_CTLCOLORSTATIC && reinterpret_cast<HWND>(lParam) == GetDlgItem(hDlg, IDC_LNK_GITHUB)) {
+            HDC hdc = reinterpret_cast<HDC>(wParam);
+            COLORREF bk = GetBkColor(hdc);
+            int lum = (GetRValue(bk) * 299 + GetGValue(bk) * 587 + GetBValue(bk) * 114) / 1000;
+            SetTextColor(hdc, (lum < 128) ? RGB(98, 174, 255) : RGB(0, 102, 204));
             if (lr != 0) return lr;
+            SetBkMode(hdc, TRANSPARENT);
+            return reinterpret_cast<INT_PTR>(GetSysColorBrush(COLOR_BTNFACE));
+        }
+        if (lr != 0) return lr;
+        break;
+    }
+    case WM_SETCURSOR: {
+        if (reinterpret_cast<HWND>(wParam) == GetDlgItem(hDlg, IDC_LNK_GITHUB)) {
+            SetCursor(LoadCursorW(nullptr, IDC_HAND));
+            SetWindowLongPtrW(hDlg, DWLP_MSGRESULT, TRUE);
+            return TRUE;
         }
         break;
     }
     case WM_COMMAND: {
         WORD id = LOWORD(wParam);
+        if (id == IDC_LNK_GITHUB && HIWORD(wParam) == STN_CLICKED) {
+            ShellExecuteW(hDlg, L"open", kGithubUrl, nullptr, nullptr, SW_SHOWNORMAL);
+            return TRUE;
+        }
         if (id == IDOK) {
             PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
             if (ctx) {
@@ -653,6 +695,14 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
         if (id == IDCANCEL) {
             EndDialog(hDlg, IDCANCEL);
             return TRUE;
+        }
+        break;
+    }
+    case WM_DESTROY: {
+        PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
+        if (ctx && ctx->hLinkFont) {
+            DeleteObject(ctx->hLinkFont);
+            ctx->hLinkFont = nullptr;
         }
         break;
     }
