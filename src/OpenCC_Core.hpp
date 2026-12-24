@@ -24,6 +24,7 @@
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <list>
 #include <unordered_set>
 #include <vector>
 
@@ -41,7 +42,6 @@
 #endif
 
 #include "Compat_Table.hpp"
-#include "ScriptFilter_Table.hpp"
 
 namespace opencc_ee {
 
@@ -198,6 +198,71 @@ inline std::u16string Utf8ToUtf16(const std::string& s) {
     return Utf8ToUtf16(s.data(), s.size());
 }
 
+// Strict UTF-8 -> UTF-16 for EXTERNAL dictionary files. Returns false (and
+// clears out) on any invalid sequence: stray/invalid continuation bytes,
+// overlong encodings, UTF-8-encoded surrogates (CESU-8), code points above
+// U+10FFFF, or a truncated final sequence. A leading UTF-8 BOM is allowed.
+inline bool Utf8ToUtf16Strict(const char* data, size_t len, std::u16string& out) {
+    out.clear();
+    if (len == 0) return true;
+    if (!data) return false;
+    size_t i = 0;
+    if (len >= 3 &&
+        static_cast<unsigned char>(data[0]) == 0xEF &&
+        static_cast<unsigned char>(data[1]) == 0xBB &&
+        static_cast<unsigned char>(data[2]) == 0xBF) {
+        i = 3;
+    }
+    out.reserve(len - i);
+    auto cont = [&](size_t k) -> int {
+        if (k >= len) return -1;
+        unsigned char c = static_cast<unsigned char>(data[k]);
+        return (c >= 0x80 && c <= 0xBF) ? static_cast<int>(c & 0x3F) : -1;
+    };
+    while (i < len) {
+        unsigned char c = static_cast<unsigned char>(data[i]);
+        uint32_t cp = 0;
+        size_t adv = 0;
+        if (c < 0x80) {
+            cp = c; adv = 1;
+        } else if (c >= 0xC2 && c <= 0xDF) {
+            int c1 = cont(i + 1);
+            if (c1 < 0) { out.clear(); return false; }
+            cp = (static_cast<uint32_t>(c & 0x1F) << 6) | static_cast<uint32_t>(c1);
+            adv = 2;
+        } else if (c >= 0xE0 && c <= 0xEF) {
+            int c1 = cont(i + 1), c2 = cont(i + 2);
+            if (c1 < 0 || c2 < 0) { out.clear(); return false; }
+            cp = (static_cast<uint32_t>(c & 0x0F) << 12) |
+                 (static_cast<uint32_t>(c1) << 6) | static_cast<uint32_t>(c2);
+            // Overlong (< U+0800) and surrogates U+D800..U+DFFF are invalid.
+            if (cp < 0x800 || (cp >= 0xD800 && cp <= 0xDFFF)) { out.clear(); return false; }
+            adv = 3;
+        } else if (c >= 0xF0 && c <= 0xF4) {
+            int c1 = cont(i + 1), c2 = cont(i + 2), c3 = cont(i + 3);
+            if (c1 < 0 || c2 < 0 || c3 < 0) { out.clear(); return false; }
+            cp = (static_cast<uint32_t>(c & 0x07) << 18) |
+                 (static_cast<uint32_t>(c1) << 12) |
+                 (static_cast<uint32_t>(c2) << 6) | static_cast<uint32_t>(c3);
+            if (cp < 0x10000 || cp > 0x10FFFF) { out.clear(); return false; }
+            adv = 4;
+        } else {
+            // 0x80..0xC1 (stray continuation / overlong lead) and 0xF5..0xFF.
+            out.clear();
+            return false;
+        }
+        i += adv;
+        if (cp <= 0xFFFF) {
+            out.push_back(static_cast<char16_t>(cp));
+        } else {
+            uint32_t v = cp - 0x10000;
+            out.push_back(static_cast<char16_t>(0xD800 + (v >> 10)));
+            out.push_back(static_cast<char16_t>(0xDC00 + (v & 0x3FF)));
+        }
+    }
+    return true;
+}
+
 inline std::string Utf16ToUtf8(const char16_t* data, size_t len) {
     std::string out;
     out.reserve(len * 2);
@@ -314,8 +379,14 @@ inline bool FileExistsAndTime(const std::u16string& path, uint64_t& outMtime) {
 #endif
 }
 
-inline bool ReadUtf8FileToUtf16(const std::u16string& path, std::u16string& out) {
+// Reads an external dictionary file with strict UTF-8 validation.
+// Returns false when the file cannot be read OR is not valid UTF-8;
+// *outInvalidUtf8 (when given) is set true only for the format error,
+// so callers can forbid conversion instead of silently using garbled data.
+inline bool ReadUtf8FileToUtf16Strict(const std::u16string& path, std::u16string& out,
+                                      bool* outInvalidUtf8 = nullptr) {
     out.clear();
+    if (outInvalidUtf8) *outInvalidUtf8 = false;
 #ifdef _WIN32
     HANDLE h = CreateFileW(reinterpret_cast<LPCWSTR>(path.c_str()), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
@@ -336,7 +407,10 @@ inline bool ReadUtf8FileToUtf16(const std::u16string& path, std::u16string& out)
         totalRead += got;
     }
     CloseHandle(h);
-    out = Utf8ToUtf16(raw.data(), totalRead);
+    if (!Utf8ToUtf16Strict(raw.data(), totalRead, out)) {
+        if (outInvalidUtf8) *outInvalidUtf8 = true;
+        return false;
+    }
     return true;
 #else
     std::string p8 = Utf16ToUtf8(path.data(), path.size());
@@ -347,7 +421,10 @@ inline bool ReadUtf8FileToUtf16(const std::u16string& path, std::u16string& out)
     ifs.seekg(0, std::ios::beg);
     std::string raw(static_cast<size_t>(sz), '\0');
     if (sz > 0) ifs.read(&raw[0], sz);
-    out = Utf8ToUtf16(raw.data(), raw.size());
+    if (!Utf8ToUtf16Strict(raw.data(), raw.size(), out)) {
+        if (outInvalidUtf8) *outInvalidUtf8 = true;
+        return false;
+    }
     return true;
 #endif
 }
@@ -616,6 +693,9 @@ struct EngineConfig {
     bool preferBigJieba = false;  // T2S Properties checkbox (default false = jieba.dict.utf8 first; true = dict.txt.big first)
     bool charactersExt = false;   // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
     bool normalizeCompat = true;  // CJK Compatibility Ideographs normalization (official default: true)
+    bool alignOfficial = true;    // Properties checkbox (default true): replicate official OpenCC
+                                  // behaviour incl. its Jieba punctuation/HMM quirks and the
+                                  // two-stage protection-phrase priority (derived-key guard)
     int threadCount = 4;
     std::u16string dictDir;
     uint64_t dllMtime = 0;
@@ -627,9 +707,10 @@ struct EngineConfig {
                ((twPhrases && !isAlt) ? "|P1" : "|P0") +
                (useCustomDict ? "|U1" : "|U0") +
                (wantJieba ? "|J1" : "|J0") +
-               (preferBigJieba ? "|B1" : "|B0") +
-               (charactersExt ? "|E1" : "|E0") +
+               ((wantJieba && isT2S && preferBigJieba) ? "|B1" : "|B0") +
+               ((isT2S && charactersExt) ? "|E1" : "|E0") +
                (normalizeCompat ? "|C1" : "|C0") +
+               (alignOfficial ? "|O1" : "|O0") +
                "|" + Utf16ToUtf8(dictDir.data(), dictDir.size());
     }
 };
@@ -669,6 +750,8 @@ struct ConvertResult {
 class CompiledEngine {
 public:
     bool effectiveJieba = false;
+    bool jiebaDictMissing = false; // Ctrl requested Jieba but dict missing/unreadable/empty
+    std::u16string dictFormatErrorFile; // external dict that is not valid UTF-8 (Build fails)
     bool usedBigJieba = false;
     bool effectiveTwVariants = false;
     bool effectiveTwPhrases = false;
@@ -699,6 +782,27 @@ public:
     bool Build(const EngineConfig& inCfg, std::string& outError) {
         cfg_ = inCfg;
         watchedFiles.clear();
+        dictFormatErrorFile.clear();
+        jiebaDictMissing = false;
+
+        // External dictionary reader: a format error is fatal (recorded in
+        // dictFormatErrorFile); a plain read failure just returns false.
+        auto readExternalStrict = [&](const std::u16string& path,
+                                      const std::u16string& fileName,
+                                      std::u16string& out) -> bool {
+            bool invalid = false;
+            bool ok = ReadUtf8FileToUtf16Strict(path, out, &invalid);
+            if (!ok && invalid && dictFormatErrorFile.empty()) {
+                dictFormatErrorFile = fileName;
+            }
+            return ok;
+        };
+        auto failOnFormatError = [&](std::string& err) -> bool {
+            if (dictFormatErrorFile.empty()) return false;
+            err = "INVALID_UTF8:" +
+                  Utf16ToUtf8(dictFormatErrorFile.data(), dictFormatErrorFile.size());
+            return true;
+        };
         const bool enableTwPhrases = (!cfg_.isAlt && cfg_.twPhrases);
         effectiveTwVariants = !cfg_.isAlt;
         effectiveTwPhrases = enableTwPhrases;
@@ -727,12 +831,14 @@ public:
                 watchedFiles.emplace_back(compatExtPath, exists ? mt : 0);
                 if (exists) {
                     std::u16string rawCompat;
-                    if (ReadUtf8FileToUtf16(compatExtPath, rawCompat)) {
+                    if (readExternalStrict(compatExtPath, u"CJK_Compatibility_Ideographs.txt", rawCompat)) {
                         ParseCompatOverride(rawCompat);
                     }
                 }
             }
         }
+
+        if (failOnFormatError(outError)) return false;
 
         // Helper: load official baseline dict (external overrides ONLY if mtime > dllMtime)
         auto loadOfficial = [&](const std::u16string& fileName, const char* builtinPtr, size_t builtinLen) -> std::u16string {
@@ -743,7 +849,7 @@ public:
                 watchedFiles.emplace_back(p, exists ? mt : 0);
                 if (exists && (cfg_.dllMtime == 0 || mt > cfg_.dllMtime)) {
                     std::u16string ext;
-                    if (ReadUtf8FileToUtf16(p, ext)) return ext;
+                    if (readExternalStrict(p, fileName, ext)) return ext;
                 }
             }
             if (builtinPtr && builtinLen > 0) {
@@ -761,7 +867,7 @@ public:
             watchedFiles.emplace_back(p, exists ? mt : 0);
             if (exists) {
                 std::u16string ext;
-                if (ReadUtf8FileToUtf16(p, ext)) return ext;
+                if (readExternalStrict(p, fileName, ext)) return ext;
             }
             return u"";
         };
@@ -798,6 +904,10 @@ public:
             cfg_.isT2S ? u"T2SrawExceptionData.txt" : u"S2TrawExceptionData.txt");
         effectiveCustomDict = (cfg_.useCustomDict && (!rawPhraseExp.empty() || !rawException.empty()));
 
+        // Any external dictionary that would take effect but is not valid
+        // UTF-8 forbids the whole conversion (never fall back silently).
+        if (failOnFormatError(outError)) return false;
+
         if (rawPhrases.empty() && rawChars.empty()) {
             outError = "OpenCC built-in dictionary data is empty.";
             return false;
@@ -818,6 +928,9 @@ public:
 
         std::unordered_map<std::u16string, std::u16string> finalDict;
         finalDict.reserve(65536);
+        // TW-spelled keys derived from baseTS phrases (T2S only); flagged for
+        // the align-official protection guard after the Trie is built.
+        std::unordered_set<std::u16string> derivedKeys;
 
         if (!cfg_.isT2S) {
             // ================= S2TW / S2T (Single-Pass Pre-Merge) =================
@@ -1163,6 +1276,7 @@ public:
                         if (ex != exceptionMap.end()) {
                             if (shouldKeep(twKey, ex->second)) finalDict.emplace(std::move(twKey), ex->second);
                         } else if (shouldKeep(twKey, kv.second)) {
+                            derivedKeys.insert(twKey);
                             finalDict.emplace(std::move(twKey), kv.second);
                         }
                     }
@@ -1197,7 +1311,8 @@ public:
                 if (hasSmall) { chosenPath = pSmall; choseBig = false; }
                 else if (hasBig) { chosenPath = pBig; choseBig = true; }
             }
-            if (!chosenPath.empty() && ReadUtf8FileToUtf16(chosenPath, rawJieba) && !rawJieba.empty()) {
+            const std::u16string chosenName = choseBig ? u"dict.txt.big" : u"jieba.dict.utf8";
+            if (!chosenPath.empty() && readExternalStrict(chosenPath, chosenName, rawJieba) && !rawJieba.empty()) {
                 effectiveJieba = true;
                 usedBigJieba = choseBig;
                 std::u16string pUser = JoinPath(cfg_.dictDir, u"user.dict.utf8");
@@ -1207,18 +1322,65 @@ public:
                 bool hasH = FileExistsAndTime(pHmm, mtH);
                 watchedFiles.emplace_back(pUser, hasU ? mtU : 0);
                 watchedFiles.emplace_back(pHmm, hasH ? mtH : 0);
-                if (hasU) ReadUtf8FileToUtf16(pUser, rawUserDict);
-                if (hasH) ReadUtf8FileToUtf16(pHmm, rawHmm);
+                if (hasU) readExternalStrict(pUser, u"user.dict.utf8", rawUserDict);
+                if (hasH) readExternalStrict(pHmm, u"hmm_model.utf8", rawHmm);
             }
         }
+
+        if (failOnFormatError(outError)) return false;
 
         // 5. Build main OpenCC Trie
         mainArena_.reset(new TrieArena());
         rootNodes_.assign(65536, nullptr);
-        hasLowRoot_ = false;
+        asciiSkipMask_[0] = asciiSkipMask_[1] = 0;
+        jiebaMultiAsciiMask_[0] = jiebaMultiAsciiMask_[1] = 0;
         hasCrossCheck_ = false;
         for (const auto& kv : finalDict) {
             AddOpenccWord(kv.first, kv.second);
+        }
+
+        // 5a. Align-official derived-key guard (T2S, !isAlt): a derived
+        // TW-spelled key (e.g. 藉著 from 藉着) must not swallow the head of a
+        // TWVariantsRevPhrases protection phrase that starts inside the key
+        // and extends past it (e.g. 著書 in 藉著書本), matching the official
+        // two-stage chain where the protection phrase wins first.
+        hasDerivedGuard_ = false;
+        protectArena_.reset();
+        protectRoots_.clear();
+        if (cfg_.alignOfficial && cfg_.isT2S && !cfg_.isAlt && !derivedKeys.empty() &&
+            !rawTwVarRevPhrases.empty()) {
+            std::unordered_map<std::u16string, std::u16string> protectMap;
+            ParseBaseDict(rawTwVarRevPhrases, false, protectMap);
+            protectArena_.reset(new TrieArena());
+            protectRoots_.assign(65536, nullptr);
+            for (const auto& kv : protectMap) {
+                const std::u16string& k = kv.first;
+                if (k.size() < 2) continue;
+                TrieNode* node = protectRoots_[k[0]];
+                if (!node) {
+                    node = protectArena_->AllocNode();
+                    protectRoots_[k[0]] = node;
+                }
+                for (size_t i = 1; i < k.size(); ++i) {
+                    node->segFlags |= PROTECT_PREFIX_BIT;
+                    node = protectArena_->GetOrAddChild(node, k[i]);
+                }
+                node->segFlags |= PROTECT_WORD_BIT;
+            }
+            for (const auto& dk : derivedKeys) {
+                TrieNode* node = rootNodes_[dk[0]];
+                for (size_t i = 1; node && i < dk.size(); ++i) {
+                    node = node->FindChild(dk[i]);
+                }
+                if (node && node->HasValue()) {
+                    node->segFlags |= DERIVED_KEY_BIT;
+                    hasDerivedGuard_ = true;
+                }
+            }
+            if (!hasDerivedGuard_) {
+                protectArena_.reset();
+                protectRoots_.clear();
+            }
         }
 
         // 5b. Option D: Exact mmseg boundary guard for non-Jieba !isAlt modes
@@ -1319,7 +1481,9 @@ public:
             LoadOfficialJieba(rawJieba, rawUserDict, rawHmm);
             // Ensure ASCII-prefixed multi-char OpenCC phrases (e.g. B超, U盘, SQL注入, A肝, BMW集團)
             // are preserved as single tokens by Jieba DP instead of split across ASCII boundaries.
-            for (const auto& kv : finalDict) {
+            // Align-official: skip the injection -- official cppjieba has no such
+            // words, so e.g. A型肝炎 splits A/型/肝炎 and stays unconverted, as official.
+            if (!cfg_.alignOfficial) for (const auto& kv : finalDict) {
                 if (kv.first.size() < 2 || kv.first[0] >= FAST_SKIP_LIMIT) continue;
                 TrieNode* node = rootNodes_[kv.first[0]];
                 for (size_t i = 1; node && i < kv.first.size(); ++i) {
@@ -1331,6 +1495,19 @@ public:
             }
         }
 
+        // Finalise ASCII fast-skip mask now that every Jieba word (base,
+        // user dict, ASCII-prefixed OpenCC phrases) is in the Trie.
+        asciiSkipMask_[0] = asciiSkipMask_[1] = 0;
+        if (effectiveJieba) {
+            for (int c = 0; c < 128; ++c) {
+                bool inMulti = ((jiebaMultiAsciiMask_[c >> 6] >> (c & 63)) & 1ULL) != 0;
+                if (!inMulti && fastTable_[c] == c) {
+                    asciiSkipMask_[c >> 6] |= (1ULL << (c & 63));
+                }
+            }
+        }
+
+        jiebaDictMissing = (cfg_.wantJieba && !effectiveJieba);
         return true;
     }
 
@@ -1451,6 +1628,185 @@ public:
         return res;
     }
 
+    // ------------------------------------------------------------------------
+    // Jieba segmentation display: same DAG/DP + HMM routing as the Jieba
+    // conversion path, but returns the original text with "/" after every
+    // segment (macro-version behaviour; no conversion is applied).
+    // Caller guarantees effectiveJieba and a short input (<=200 chars).
+    // ------------------------------------------------------------------------
+    std::u16string SegmentJieba(const char16_t* inputBuf, size_t totalLen) const {
+        std::u16string out;
+        if (!inputBuf || totalLen == 0 || !effectiveJieba) return out;
+
+        ThreadWorkspace ws;
+        const char16_t* localInput = inputBuf;
+        size_t len = totalLen;
+        int64_t compatCnt = 0;
+        if (NormalizeCompatChunk(inputBuf, totalLen, ws.compatBuf, compatCnt)) {
+            localInput = ws.compatBuf.data();
+            len = ws.compatBuf.size();
+        }
+
+        ws.EnsureJieba(len);
+        double* routeScore = ws.routeScore.data();
+        uint16_t* routeLen = ws.routeLen.data();
+        TrieNode** routeNode = ws.routeNode.data();
+        TrieNode* const* roots = rootNodes_.data();
+
+        routeScore[len] = 0.0;
+        routeLen[len] = 0;
+        routeNode[len] = nullptr;
+
+        for (size_t idx = len; idx-- > 0;) {
+            char16_t fc = localInput[idx];
+            if (IsAsciiSkip(fc)) {
+                double rs = routeScore[idx + 1];
+                routeScore[idx] = rs;
+                routeLen[idx] = 1;
+                routeNode[idx] = nullptr;
+                while (idx > 0 && IsAsciiSkip(localInput[idx - 1])) {
+                    --idx;
+                    routeScore[idx] = rs;
+                    routeLen[idx] = 1;
+                    routeNode[idx] = nullptr;
+                }
+                continue;
+            }
+            if (idx + 1 < len && fc >= 0xD800 && fc <= 0xDBFF) {
+                char16_t lc = localInput[idx + 1];
+                if (lc >= 0xDC00 && lc <= 0xDFFF) {
+                    TrieNode* highNode = roots[fc];
+                    TrieNode* pairNode = highNode ? highNode->FindChild(lc) : nullptr;
+                    if (!pairNode) {
+                        routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 2];
+                        routeLen[idx] = 2;
+                        routeNode[idx] = nullptr;
+                        continue;
+                    }
+                    double singleW = pairNode->isJiebaWord ? pairNode->logFreq : jiebaMinWeight_;
+                    double bestScore = singleW + routeScore[idx + 2];
+                    uint16_t bestLen = 2;
+                    TrieNode* bestNode = pairNode;
+                    if (pairNode->fastMask1 != 0 && idx + 2 < len) {
+                        TrieNode* curr = pairNode;
+                        size_t j = idx + 2;
+                        while (j < len && curr->fastMask1 != 0 && (j + 1 - idx) <= 65535) {
+                            char16_t nc = localInput[j];
+                            if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                            TrieNode* nxt = curr->FindChild(nc);
+                            if (!nxt) break;
+                            curr = nxt;
+                            if (curr->isJiebaWord) {
+                                double sc = curr->logFreq + routeScore[j + 1];
+                                if (sc > bestScore) {
+                                    bestScore = sc;
+                                    bestLen = static_cast<uint16_t>(j + 1 - idx);
+                                    bestNode = curr;
+                                }
+                            }
+                            ++j;
+                        }
+                    }
+                    routeScore[idx] = bestScore;
+                    routeLen[idx] = bestLen;
+                    routeNode[idx] = bestNode;
+                    continue;
+                }
+            }
+            TrieNode* node = roots[fc];
+            if (!node) {
+                routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 1];
+                routeLen[idx] = 1;
+                routeNode[idx] = nullptr;
+                continue;
+            }
+            double singleW = node->isJiebaWord ? node->logFreq : jiebaMinWeight_;
+            double bestScore = singleW + routeScore[idx + 1];
+            uint16_t bestLen = 1;
+            TrieNode* bestNode = node;
+            if (node->fastMask1 != 0 && idx + 1 < len) {
+                TrieNode* curr = node;
+                size_t j = idx + 1;
+                while (j < len && curr->fastMask1 != 0 && (j + 1 - idx) <= 65535) {
+                    char16_t nc = localInput[j];
+                    if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                        (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                    TrieNode* nxt = curr->FindChild(nc);
+                    if (!nxt) break;
+                    curr = nxt;
+                    if (curr->isJiebaWord) {
+                        double sc = curr->logFreq + routeScore[j + 1];
+                        if (sc > bestScore) {
+                            bestScore = sc;
+                            bestLen = static_cast<uint16_t>(j + 1 - idx);
+                            bestNode = curr;
+                        }
+                    }
+                    ++j;
+                }
+            }
+            routeScore[idx] = bestScore;
+            routeLen[idx] = bestLen;
+            routeNode[idx] = bestNode;
+        }
+
+        // HMM Viterbi on consecutive OOV single CJK characters (same as conversion)
+        if (hmm_) {
+            size_t ptr = 0;
+            while (ptr < len) {
+                if (IsAsciiSkip(localInput[ptr])) {
+                    while (ptr < len && IsAsciiSkip(localInput[ptr])) ++ptr;
+                    continue;
+                }
+                size_t wL = routeLen[ptr];
+                if (wL == 0) wL = 1;
+                size_t nxt = ptr + wL;
+                if (IsHmmUnit(localInput, len, ptr, wL, routeNode[ptr])) {
+                    size_t endPtr = nxt;
+                    bool hasAstral = (wL == 2);
+                    while (endPtr < len) {
+                        size_t w2 = routeLen[endPtr];
+                        if (w2 == 0) w2 = 1;
+                        if (IsHmmUnit(localInput, len, endPtr, w2, routeNode[endPtr])) {
+                            if (w2 == 2) hasAstral = true;
+                            endPtr += w2;
+                        } else break;
+                    }
+                    if (endPtr - ptr > 1) {
+                        RunViterbi(hmm_.get(), ws, localInput, ptr, endPtr - ptr, hasAstral);
+                    }
+                    ptr = endPtr;
+                } else {
+                    ptr = nxt;
+                }
+            }
+        }
+
+        out.reserve(len + len / 2 + 1);
+        size_t i = 0;
+        while (i < len) {
+            size_t segLen;
+            if (IsAsciiSkip(localInput[i])) {
+                // Guaranteed-boundary ASCII (never inside a Jieba word):
+                // group the run as one display segment, macro-version style.
+                size_t j = i;
+                while (j < len && IsAsciiSkip(localInput[j])) ++j;
+                segLen = j - i;
+            } else {
+                // Follow the actual route, incl. ASCII-prefixed segments
+                // (e.g. A型肝炎 when align-official is off).
+                segLen = routeLen[i];
+                if (segLen == 0) segLen = 1;
+                if (i + segLen > len) segLen = len - i;
+            }
+            out.append(localInput + i, segLen);
+            out.push_back(u'/');
+            i += segLen;
+        }
+        return out;
+    }
+
 private:
     EngineConfig cfg_;
     std::unique_ptr<TrieArena> mainArena_;
@@ -1459,12 +1815,53 @@ private:
     std::vector<uint32_t> compatBmp_;
     std::vector<uint32_t> compatP2_;
     bool hasCompatP2_ = false;
-    bool hasLowRoot_ = false;
+    // 128-bit ASCII fast-skip mask (replaces the old hasLowRoot_ boolean,
+    // which any ASCII-prefixed dictionary word disabled entirely).
+    // A bit is set only when the ASCII char (a) never appears in any
+    // multi-char Jieba word in the Trie, so no segment can start at, end
+    // at, or cross it, and (b) converts to itself (fastTable_[c] == c).
+    // Such chars are segment boundaries by construction: DP score is a
+    // constant offset, HMM never includes ASCII, and Stage-2 output is
+    // the input char, so the fast paths below are exact.
+    uint64_t asciiSkipMask_[2] = {0, 0};
+    uint64_t jiebaMultiAsciiMask_[2] = {0, 0}; // ASCII chars in multi-char Jieba words
+    bool IsAsciiSkip(char16_t c) const {
+        return c < 128 && ((asciiSkipMask_[c >> 6] >> (c & 63)) & 1ULL) != 0;
+    }
     bool hasCrossCheck_ = false;
+    bool hasDerivedGuard_ = false;
+    std::unique_ptr<TrieArena> protectArena_;
+    std::vector<TrieNode*> protectRoots_;
 
     static constexpr uint8_t SEG_WORD_BIT    = 0x01;
     static constexpr uint8_t CROSS_CHECK_BIT = 0x02;
     static constexpr uint8_t SEG_PREFIX_BIT  = 0x04;
+    static constexpr uint8_t DERIVED_KEY_BIT = 0x08;
+    static constexpr uint8_t PROTECT_WORD_BIT   = 0x10;
+    static constexpr uint8_t PROTECT_PREFIX_BIT = 0x20;
+
+    // True when a protection phrase starts strictly inside the candidate
+    // derived key at pos..pos+candLen and extends past its end in the input.
+    // Lookahead reads the full input, so it crosses Jieba segment boundaries.
+    bool IsDerivedGuardBlocked(const char16_t* input, size_t len,
+                               size_t pos, size_t candLen) const {
+        if (!hasDerivedGuard_) return false;
+        for (size_t k = 1; k < candLen; ++k) {
+            size_t p = pos + k;
+            if (p >= len) break;
+            const TrieNode* node = protectRoots_[input[p]];
+            while (node) {
+                if ((node->segFlags & PROTECT_WORD_BIT) && (p + 1 > pos + candLen)) {
+                    return true;
+                }
+                if (p + 1 >= len) break;
+                if ((node->segFlags & PROTECT_PREFIX_BIT) == 0) break;
+                node = node->FindChild(input[p + 1]);
+                ++p;
+            }
+        }
+        return false;
+    }
 
     std::vector<int32_t> fastTable_;
     std::vector<uint64_t> compactMask1_;
@@ -1483,6 +1880,8 @@ private:
         std::vector<TrieNode*> routeNode;
         std::vector<int> bpBuf;
         std::vector<int> spBuf;
+        std::vector<size_t> obsOffBuf;   // rune offsets (UTF-16 units) in HMM run
+        std::vector<char16_t> obsCharBuf; // BMP char per rune; 0 = astral (missing emit)
 
         void EnsureJieba(size_t n) {
             if (routeScore.size() < n + 1) {
@@ -1497,6 +1896,8 @@ private:
                 size_t sz = obsLen + 512;
                 bpBuf.resize(sz * 4);
                 spBuf.resize(sz);
+                obsOffBuf.resize(sz + 1);
+                obsCharBuf.resize(sz);
             }
         }
     };
@@ -1655,9 +2056,6 @@ private:
                 fastTable_[c] = c;
                 continue;
             }
-            if (c < FAST_SKIP_LIMIT && rootNodes_[c]) {
-                hasLowRoot_ = true;
-            }
             TrieNode* rn = rootNodes_[c];
             if (!rn) {
                 fastTable_[c] = c;
@@ -1733,17 +2131,7 @@ private:
             return;
         }
 
-        // Build opposite-script skip lookup (BMP only, safe subset from ScriptFilter_Table.hpp)
-        std::vector<uint8_t> skipChar(65536, 0);
-        if (cfg_.isT2S) {
-            for (size_t i = 0; i < opencc_script_filter::kStrictSimpCharsLen; ++i) {
-                skipChar[opencc_script_filter::kStrictSimpChars[i]] = 1;
-            }
-        } else {
-            for (size_t i = 0; i < opencc_script_filter::kStrictTradCharsLen; ++i) {
-                skipChar[opencc_script_filter::kStrictTradChars[i]] = 1;
-            }
-        }
+        // Jieba dictionary is loaded in full, exactly as official OpenCC.
 
         // Lazy log(k) cache for common integer frequencies 1..8192
         constexpr size_t kLogCacheSize = 8193;
@@ -1773,21 +2161,13 @@ private:
             double w = logF - logFreqSum;
             weights.push_back(w);
 
-            // Prune opposite-script words from Trie (freqSum/minWeight/medianWeight remain exact!)
-            const char16_t* wp = rawPtr + bw.off;
-            bool skip = false;
-            for (size_t i = 0; i < bw.len; ++i) {
-                if (skipChar[wp[i]]) { skip = true; break; }
-            }
-            if (!skip) {
-                AddJiebaWord(wp, bw.len, w);
-            }
+            AddJiebaWord(rawPtr + bw.off, bw.len, w);
         }
         std::sort(weights.begin(), weights.end());
         jiebaMinWeight_ = weights.front();
         double medianWeight = weights[weights.size() / 2];
 
-        // Load optional user.dict.utf8 (NEVER pruned; unspecified freq -> medianWeight)
+        // Load optional user.dict.utf8 ( unspecified freq -> medianWeight)
         if (!rawUserDict.empty()) {
             size_t up = 0, ul = rawUserDict.size();
             while (up < ul) {
@@ -1824,7 +2204,13 @@ private:
     void AddJiebaWord(const char16_t* data, size_t wLen, double logFreq) {
         if (!data || wLen == 0) return;
         char16_t fc = data[0];
-        if (fc < FAST_SKIP_LIMIT) hasLowRoot_ = true;
+        if (wLen >= 2) {
+            for (size_t i = 0; i < wLen; ++i) {
+                if (data[i] < 128) {
+                    jiebaMultiAsciiMask_[data[i] >> 6] |= (1ULL << (data[i] & 63));
+                }
+            }
+        }
         TrieNode* node = rootNodes_[fc];
         if (!node) {
             node = mainArena_->AllocNode();
@@ -2057,7 +2443,7 @@ private:
             };
             SegCand cands[16];
             size_t candCount = 0;
-            const bool checkSeg = hasCrossCheck_;
+            const bool checkSeg = hasCrossCheck_ || hasDerivedGuard_;
 
             if (node) {
                 if (node->HasValue()) {
@@ -2094,7 +2480,8 @@ private:
                 }
             }
 
-            if (checkSeg && matchPtr && (matchFlags & CROSS_CHECK_BIT)) {
+            if (checkSeg && matchPtr &&
+                (matchFlags & (CROSS_CHECK_BIT | DERIVED_KEY_BIT))) {
                 auto hasSegMatchAt = [&](size_t pos) -> bool {
                     const TrieNode* sc = roots[localInput[pos]];
                     if (!sc) return false;
@@ -2133,7 +2520,9 @@ private:
                     }
                     for (size_t idx = fullCands.size(); idx-- > 0;) {
                         const auto& c = fullCands[idx];
-                        if (!(c.flags & CROSS_CHECK_BIT) || isCrossValid(c.len)) {
+                        if ((!(c.flags & CROSS_CHECK_BIT) || isCrossValid(c.len)) &&
+                            !((c.flags & DERIVED_KEY_BIT) &&
+                              IsDerivedGuardBlocked(localInput, len, i, c.len))) {
                             matchLen = c.len;
                             matchPtr = c.ptr;
                             matchTLen = c.tlen;
@@ -2144,7 +2533,9 @@ private:
                 } else {
                     for (size_t idx = candCount; idx-- > 0;) {
                         const auto& c = cands[idx];
-                        if (!(c.flags & CROSS_CHECK_BIT) || isCrossValid(c.len)) {
+                        if ((!(c.flags & CROSS_CHECK_BIT) || isCrossValid(c.len)) &&
+                            !((c.flags & DERIVED_KEY_BIT) &&
+                              IsDerivedGuardBlocked(localInput, len, i, c.len))) {
                             matchLen = c.len;
                             matchPtr = c.ptr;
                             matchTLen = c.tlen;
@@ -2183,24 +2574,98 @@ private:
     }
 
     // ------------------- Official Standard Jieba (DAG + DP + HMM) -------------------
+    // Characters allowed into an HMM unknown run. Default (plugin) behaviour:
+    // Han only, so punctuation can never poison Viterbi. Align-official:
+    // every non-ASCII character except cppjieba's default separators
+    // (fullwidth comma/period; ASCII whitespace never reaches here), exactly
+    // like official cppjieba, whose unknown strings include punctuation and
+    // emission-table-missing Han characters alike.
+    bool IsHmmRunChar(char16_t ch) const {
+        if (ch >= 0x4E00 && ch <= 0x9FFF) return true;
+        if (!cfg_.alignOfficial) return false;
+        if (ch < 0x80) return false;
+        if (ch == 0xFF0C || ch == 0x3002) return false; // ，。
+        if (ch >= 0xD800 && ch <= 0xDFFF) return false; // surrogate halves: see IsHmmUnit
+        return true;
+    }
+
+    // One HMM observation unit at pos (route length wL, route node node).
+    // Align-official works at rune level like cppjieba: an astral character
+    // (UTF-16 surrogate pair, routeLen 2, not a known Jieba word) is a single
+    // observation with missing emission, so it poisons the unknown run
+    // instead of breaking it (e.g. 《𧫒范叔》, 、𬭚于振铎).
+    bool IsHmmUnit(const char16_t* input, size_t len, size_t pos,
+                   size_t wL, const TrieNode* node) const {
+        if (wL == 1) return IsHmmRunChar(input[pos]);
+        if (!cfg_.alignOfficial || wL != 2 || pos + 1 >= len) return false;
+        if (node && node->isJiebaWord) return false;
+        char16_t hi = input[pos], lo = input[pos + 1];
+        return hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF;
+    }
+
     void RunViterbi(const HmmModel* hmm, ThreadWorkspace& ws,
-                    const char16_t* localInput, size_t startPtr, size_t obsLen) const {
+                    const char16_t* localInput, size_t startPtr, size_t obsLen,
+                    bool hasAstral = false) const {
+        if (hasAstral) RunViterbiImpl<true>(hmm, ws, localInput, startPtr, obsLen);
+        else RunViterbiImpl<false>(hmm, ws, localInput, startPtr, obsLen);
+    }
+
+    template <bool HasAstral>
+    void RunViterbiImpl(const HmmModel* hmm, ThreadWorkspace& ws,
+                        const char16_t* localInput, size_t startPtr, size_t obsLen) const {
         ws.EnsureViterbi(obsLen);
         int* bp = ws.bpBuf.data();
         int* sp = ws.spBuf.data();
+        size_t* obsOff = ws.obsOffBuf.data();
+        char16_t* obsChar = ws.obsCharBuf.data();
         double prev[4], curr[4];
 
-        char16_t c0 = localInput[startPtr];
-        for (int s = 0; s < 4; ++s) prev[s] = hmm->startP[s] + hmm->emitP[s][c0];
+        // Split the run into rune observations. BMP chars emit from the
+        // table; astral chars (surrogate pairs, align-official only) emit
+        // MIN_DOUBLE exactly like an emission-table-missing character in
+        // cppjieba. routeLen is still written in UTF-16 units.
+        size_t nObs = obsLen;
+        if (HasAstral) {
+            nObs = 0;
+            for (size_t p = 0; p < obsLen;) {
+                obsOff[nObs] = p;
+                char16_t ch = localInput[startPtr + p];
+                if (ch >= 0xD800 && ch <= 0xDBFF && p + 1 < obsLen) {
+                    char16_t lo = localInput[startPtr + p + 1];
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                        obsChar[nObs] = 0; // astral: missing emission
+                        ++nObs;
+                        p += 2;
+                        continue;
+                    }
+                }
+                obsChar[nObs] = ch;
+                ++nObs;
+                ++p;
+            }
+            obsOff[nObs] = obsLen;
+        }
+        if (nObs == 0) return;
+        auto emit = [&](int state, size_t t) -> double {
+            if (!HasAstral) return hmm->emitP[state][localInput[startPtr + t]];
+            char16_t ch = obsChar[t];
+            return ch ? hmm->emitP[state][ch] : -3.14e100;
+        };
+
+        for (int s = 0; s < 4; ++s) prev[s] = hmm->startP[s] + emit(s, 0);
 
         const double* tr = hmm->transP;
-        for (size_t t = 1; t < obsLen; ++t) {
-            char16_t ch = localInput[startPtr + t];
+        for (size_t t = 1; t < nObs; ++t) {
             size_t row = t * 4;
             for (int y = 0; y < 4; ++y) {
-                double em = hmm->emitP[y][ch];
-                double best = -1e200;
-                int bestPrev = 0;
+                double em = emit(y, t);
+                // Align-official: replicate cppjieba exactly -- best starts at
+                // MIN_DOUBLE (-3.14e100), path[now] defaults to E(2), and only
+                // a strictly greater score replaces it. Unknown characters
+                // (incl. non-ASCII punctuation) emit MIN_DOUBLE, so finite
+                // differences are swallowed and segmentation flips, as official.
+                double best = cfg_.alignOfficial ? -3.14e100 : -1e200;
+                int bestPrev = cfg_.alignOfficial ? 2 : 0;
                 for (int y0 = 0; y0 < 4; ++y0) {
                     double v = prev[y0] + tr[y0 * 4 + y] + em;
                     if (v > best) { best = v; bestPrev = y0; }
@@ -2210,30 +2675,32 @@ private:
             }
             std::memcpy(prev, curr, sizeof(prev));
         }
-        // Best end state must be E(2) or S(3)
-        int state = (prev[2] >= prev[3]) ? 2 : 3;
-        for (size_t t = obsLen; t-- > 0;) {
+        // Best end state must be E(2) or S(3); cppjieba keeps E unless S wins strictly
+        int state = cfg_.alignOfficial ? ((prev[3] > prev[2]) ? 3 : 2)
+                                        : ((prev[2] >= prev[3]) ? 2 : 3);
+        for (size_t t = nObs; t-- > 0;) {
             sp[t] = state;
             if (t > 0) state = bp[t * 4 + state];
         }
         uint16_t* routeLen = ws.routeLen.data();
         TrieNode** routeNode = ws.routeNode.data();
         size_t i = 0;
-        while (i < obsLen) {
+        while (i < nObs) {
             int s = sp[i];
+            size_t endObs;
             if (s == 0) { // B -> scan until E(2)
                 size_t j = i + 1;
-                while (j < obsLen && sp[j] != 2) ++j;
-                size_t endPos = (j < obsLen) ? (j + 1) : obsLen;
-                size_t segLen = endPos - i;
-                routeLen[startPtr + i] = static_cast<uint16_t>(segLen > 65535 ? 65535 : segLen);
-                routeNode[startPtr + i] = nullptr;
-                i = endPos;
+                while (j < nObs && sp[j] != 2) ++j;
+                endObs = (j < nObs) ? (j + 1) : nObs;
             } else {
-                routeLen[startPtr + i] = 1;
-                routeNode[startPtr + i] = nullptr;
-                ++i;
+                endObs = i + 1;
             }
+            size_t segOff = HasAstral ? obsOff[i] : i;
+            size_t segLen = (HasAstral ? obsOff[endObs] : endObs) - segOff; // UTF-16 units
+            routeLen[startPtr + segOff] =
+                static_cast<uint16_t>(segLen > 65535 ? 65535 : segLen);
+            routeNode[startPtr + segOff] = nullptr;
+            i = endObs;
         }
     }
 
@@ -2261,14 +2728,13 @@ private:
         size_t subStart = 0;
         while (subStart < len) {
             // Choose an L2-cache-friendly sub-block ending on a guaranteed safe boundary
-            // (after newline, or after < FAST_SKIP_LIMIT when !hasLowRoot_), never splitting
+            // (after newline, or after an ASCII fast-skip char), never splitting
             // a UTF-16 surrogate pair or a multi-char dictionary word.
             size_t subEnd = std::min(len, subStart + kJiebaSubBlock);
             if (subEnd < len) {
                 while (subEnd < len) {
                     char16_t prev = localInput[subEnd - 1];
-                    bool safe = (prev == u'\n' || prev == u'\r') ||
-                                (!hasLowRoot_ && prev < FAST_SKIP_LIMIT);
+                    bool safe = (prev == u'\n' || prev == u'\r') || IsAsciiSkip(prev);
                     if (safe) {
                         char16_t cur = localInput[subEnd];
                         if (cur >= 0xDC00 && cur <= 0xDFFF && prev >= 0xD800 && prev <= 0xDBFF) {
@@ -2307,12 +2773,12 @@ private:
                         goto restart_jieba;
                     }
                 }
-                if (!hasLowRoot_ && fc < FAST_SKIP_LIMIT) {
+                if (IsAsciiSkip(fc)) {
                     double rs = routeScore[idx + 1];
                     routeScore[idx] = rs;
                     routeLen[idx] = 1;
                     routeNode[idx] = nullptr;
-                    while (idx > 0 && subIn[idx - 1] < FAST_SKIP_LIMIT) {
+                    while (idx > 0 && IsAsciiSkip(subIn[idx - 1])) {
                         --idx;
                         routeScore[idx] = rs;
                         routeLen[idx] = 1;
@@ -2415,29 +2881,31 @@ private:
             if (hmm_) {
                 size_t ptr = 0;
                 while (ptr < subLen) {
-                    if (!hasLowRoot_ && subIn[ptr] < FAST_SKIP_LIMIT) {
+                    if (IsAsciiSkip(subIn[ptr])) {
                         while (ptr + 3 < subLen &&
-                               (subIn[ptr] | subIn[ptr + 1] | subIn[ptr + 2] | subIn[ptr + 3]) < FAST_SKIP_LIMIT) {
+                               IsAsciiSkip(subIn[ptr]) && IsAsciiSkip(subIn[ptr + 1]) &&
+                               IsAsciiSkip(subIn[ptr + 2]) && IsAsciiSkip(subIn[ptr + 3])) {
                             ptr += 4;
                         }
-                        while (ptr < subLen && subIn[ptr] < FAST_SKIP_LIMIT) ++ptr;
+                        while (ptr < subLen && IsAsciiSkip(subIn[ptr])) ++ptr;
                         continue;
                     }
                     size_t wL = routeLen[ptr];
                     if (wL == 0) wL = 1;
                     size_t nxt = ptr + wL;
-                    char16_t ch = subIn[ptr];
-                    if (wL == 1 && ch >= 0x4E00 && ch <= 0x9FFF) {
+                    if (IsHmmUnit(subIn, subLen, ptr, wL, routeNode[ptr])) {
                         size_t endPtr = nxt;
+                        bool hasAstral = (wL == 2);
                         while (endPtr < subLen && (endPtr - ptr) < kMaxViterbiRun) {
                             size_t w2 = routeLen[endPtr];
                             if (w2 == 0) w2 = 1;
-                            char16_t c2 = subIn[endPtr];
-                            if (w2 == 1 && c2 >= 0x4E00 && c2 <= 0x9FFF) endPtr += w2;
-                            else break;
+                            if (IsHmmUnit(subIn, subLen, endPtr, w2, routeNode[endPtr])) {
+                                if (w2 == 2) hasAstral = true;
+                                endPtr += w2;
+                            } else break;
                         }
                         if (endPtr - ptr > 1) {
-                            RunViterbi(hmm_.get(), ws, subIn, ptr, endPtr - ptr);
+                            RunViterbi(hmm_.get(), ws, subIn, ptr, endPtr - ptr, hasAstral);
                         }
                         ptr = endPtr;
                     } else {
@@ -2449,13 +2917,14 @@ private:
             // Stage 2: Convert each segmented word directly using single-pass OpenCC table
             size_t i = 0;
             while (i < subLen) {
-                if (!hasLowRoot_ && subIn[i] < FAST_SKIP_LIMIT) {
+                if (IsAsciiSkip(subIn[i])) {
                     size_t startI = i;
                     while (i + 3 < subLen &&
-                           (subIn[i] | subIn[i + 1] | subIn[i + 2] | subIn[i + 3]) < FAST_SKIP_LIMIT) {
+                           IsAsciiSkip(subIn[i]) && IsAsciiSkip(subIn[i + 1]) &&
+                           IsAsciiSkip(subIn[i + 2]) && IsAsciiSkip(subIn[i + 3])) {
                         i += 4;
                     }
-                    while (i < subLen && subIn[i] < FAST_SKIP_LIMIT) ++i;
+                    while (i < subLen && IsAsciiSkip(subIn[i])) ++i;
                     size_t runLen = i - startI;
                     if (useOverflow) appendSb(subIn + startI, runLen);
                     else std::memcpy(chunkOut + subStart + startI, subIn + startI, runLen * sizeof(char16_t));
@@ -2500,6 +2969,11 @@ private:
 
                 // Multi-char segment (or indivisible UTF-16 surrogate pair): check exact OpenCC match first
                 TrieNode* cached = routeNode[i];
+                if (cached && cached->HasValue() &&
+                    (cached->segFlags & DERIVED_KEY_BIT) &&
+                    IsDerivedGuardBlocked(subIn, subLen, i, wLen)) {
+                    cached = nullptr; // fall through to segment FMM, which re-checks
+                }
                 if (cached && cached->HasValue()) {
                     bool changed = (cached->valueLen != wLen) ||
                                    (std::memcmp(cached->valuePtr, subIn + i, wLen * sizeof(char16_t)) != 0);
@@ -2560,7 +3034,13 @@ private:
                     const char16_t* mPtr = nullptr;
                     size_t mTLen = 0;
                     if (fNode) {
-                        if (fNode->HasValue()) { mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen; }
+                        struct JCand { size_t len; const char16_t* ptr; size_t tlen; uint8_t flags; };
+                        JCand jcands[16];
+                        size_t jcandCount = 0;
+                        if (fNode->HasValue()) {
+                            mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen;
+                            jcands[jcandCount++] = { 1, mPtr, mTLen, fNode->segFlags };
+                        }
                         if (fNode->fastMask1 != 0 && sub + 1 < wLen) {
                             TrieNode* cur = fNode;
                             size_t scan = 1;
@@ -2571,9 +3051,28 @@ private:
                                 TrieNode* nxtN = cur->FindChild(nc);
                                 if (!nxtN) break;
                                 cur = nxtN;
-                                if (cur->HasValue()) { mLen = scan + 1; mPtr = cur->valuePtr; mTLen = cur->valueLen; }
+                                if (cur->HasValue()) {
+                                    mLen = scan + 1; mPtr = cur->valuePtr; mTLen = cur->valueLen;
+                                    if (jcandCount < 16) {
+                                        jcands[jcandCount++] = { mLen, mPtr, mTLen, cur->segFlags };
+                                    }
+                                }
                                 if (cur->fastMask1 == 0) break;
                                 ++scan;
+                            }
+                        }
+                        // Derived-key guard with lookahead past the segment end
+                        if (hasDerivedGuard_ && jcandCount > 0 &&
+                            (jcands[jcandCount - 1].flags & DERIVED_KEY_BIT) &&
+                            jcands[jcandCount - 1].len == mLen &&
+                            IsDerivedGuardBlocked(subIn, subLen, pos, mLen)) {
+                            mPtr = nullptr; mLen = 0; mTLen = 0;
+                            for (size_t ci = jcandCount; ci-- > 0;) {
+                                const auto& c = jcands[ci];
+                                if ((c.flags & DERIVED_KEY_BIT) &&
+                                    IsDerivedGuardBlocked(subIn, subLen, pos, c.len)) continue;
+                                mLen = c.len; mPtr = c.ptr; mTLen = c.tlen;
+                                break;
                             }
                         }
                     }
@@ -2621,6 +3120,7 @@ public:
             std::lock_guard<std::mutex> lk(mu_);
             auto it = cache_.find(key);
             if (it != cache_.end() && it->second && it->second->AreWatchedFilesFresh()) {
+                TouchLocked(it);
                 return it->second;
             }
         }
@@ -2630,17 +3130,34 @@ public:
         }
         {
             std::lock_guard<std::mutex> lk(mu_);
-            if (cache_.size() >= 6 && cache_.find(key) == cache_.end()) {
-                cache_.clear();
+            auto it = cache_.find(key);
+            if (it != cache_.end()) {
+                it->second = eng;
+                TouchLocked(it);
+            } else {
+                // LRU: evict only the least-recently-used engine, never all.
+                while (cache_.size() >= kMaxEngines && !lru_.empty()) {
+                    cache_.erase(lru_.back());
+                    lru_.pop_back();
+                }
+                cache_[key] = eng;
+                lru_.push_front(key);
             }
-            cache_[key] = eng;
         }
         return eng;
     }
 
 private:
+    static constexpr size_t kMaxEngines = 6;
+
+    void TouchLocked(std::unordered_map<std::string, std::shared_ptr<CompiledEngine>>::iterator it) {
+        lru_.remove(it->first);
+        lru_.push_front(it->first);
+    }
+
     std::mutex mu_;
     std::unordered_map<std::string, std::shared_ptr<CompiledEngine>> cache_;
+    std::list<std::string> lru_; // front = most recently used
 };
 
 } // namespace opencc_ee

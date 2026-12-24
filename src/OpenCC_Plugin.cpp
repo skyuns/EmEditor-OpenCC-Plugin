@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.6.7
+// Version: 0.0.7.0
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -13,8 +13,10 @@
 //                    or dict.txt.big is present; otherwise runs normal FMM)
 //   - Alt  + click : Skip TWVariants & regional phrases (pure T2S / S2T; priority over Shift)
 //   - Shift+ click : Enable regional vocabulary (TW2SP / S2TWP via TWPhrasesRev / TWPhrases)
-//   - Caps Lock    : (T2S only) Toggle tofu-risk extended chars (TSCharactersExt);
-//                    default OFF matching official OpenCC, invertible in Properties
+//   - Caps Lock ON + Ctrl + click : Show Jieba segmentation (opt-in checkbox
+//                    in Properties, both DLLs; limited to 10 lines / 200 chars)
+//   - Ext chars    : (T2S only) tofu-risk extended chars (TSCharactersExt) via
+//                    Properties checkbox, default OFF matching official OpenCC
 //
 // Supported Selection Modes (100% in-process, zero clipboard!):
 //   - Standard stream / line selection (small & 1GB+ huge files, chunked bottom-to-top)
@@ -48,15 +50,18 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.6.7";
-static constexpr const char*    kPluginVersionA = "0.0.6.7";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.7.0";
+static constexpr const char*    kPluginVersionA = "0.0.7.0";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
 static constexpr const wchar_t* kRegValueUseAllThreads   = L"UseAllThreads";
+static constexpr const wchar_t* kRegValueCapsSegment     = L"CapsLockSegmentDisplay";
+static constexpr const wchar_t* kRegValueAlignOfficial   = L"AlignOfficial";
+static constexpr const wchar_t* kRegValueVersion         = L"Version";
 #ifdef OPENCC_MODE_T2S
 static constexpr const wchar_t* kRegValuePreferBigJieba  = L"PreferBigJieba";
-static constexpr const wchar_t* kRegValueCapsEnablesExt  = L"CapsLockEnablesExt";
+static constexpr const wchar_t* kRegValueEnableExtChars  = L"EnableExtChars";
 #endif
 
 #include <windows.h>
@@ -107,7 +112,7 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDR_DICT_TW_PHRASES_REV     308
 
 #define IDD_PROPERTIES              401
-#define IDC_CHK_CAPS_ENABLES_EXT    1002
+#define IDC_CHK_ENABLE_EXT          1002
 #define IDC_CHK_NORMALIZE_COMPAT    1003
 #define IDC_CHK_USE_CUSTOM_DICT     1004
 #define IDC_CHK_PREFER_BIG_JIEBA    1005
@@ -120,6 +125,8 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDC_LNK_GITHUB              1016
 #define IDC_LBL_THREADS             1017
 #define IDC_CMB_THREADS             1018
+#define IDC_CHK_CAPS_SEGMENT        1006
+#define IDC_CHK_ALIGN_OFFICIAL      1007
 
 namespace {
 
@@ -129,9 +136,12 @@ std::atomic<HWND> g_hwndEmEditor{ nullptr };
 std::atomic<int>  g_normalizeCompatCache{ -1 }; // -1=unloaded, 0=skip compat, 1=normalize (default)
 std::atomic<int>  g_useCustomDictCache{ -1 };   // -1=unloaded, 0=OFF (default), 1=load custom dicts
 std::atomic<int>  g_useAllThreadsCache{ -1 };   // -1=unloaded, 0=cores-2 (default), 1=all cores
+std::atomic<int>  g_capsSegmentCache{ -1 };     // -1=unloaded, 0=OFF (default), 1=CapsLock shows Jieba segments
+std::atomic<int>  g_alignOfficialCache{ -1 };   // -1=unloaded, 0=plugin behaviour, 1=align official (default)
+std::atomic<bool> g_versionChecked{ false };
 #ifdef OPENCC_MODE_T2S
 std::atomic<int>  g_preferBigJiebaCache{ -1 };  // -1=unloaded, 0=jieba.dict.utf8 first (default), 1=dict.txt.big first
-std::atomic<int>  g_capsEnablesExtCache{ -1 };  // -1=unloaded, 0=inverted, 1=CapsLock ON enables Ext (default)
+std::atomic<int>  g_enableExtCache{ -1 };       // -1=unloaded, 0=Ext OFF (default), 1=Ext ON
 #endif
 
 void RememberEditorHwnd(HWND hwndView) {
@@ -170,7 +180,10 @@ std::wstring GetPortablePluginsIniPath() {
     return L"";
 }
 
+void EnsurePrefsVersion(HWND hwndHint);
+
 bool LoadBoolPref(HWND hwndHint, const wchar_t* valueName, bool defaultVal, std::atomic<int>& cache) {
+    EnsurePrefsVersion(hwndHint);
     int cached = cache.load(std::memory_order_relaxed);
     if (cached >= 0) return (cached != 0);
 
@@ -257,6 +270,76 @@ void SaveBoolPref(HWND hwndHint, const wchar_t* valueName, bool enabled, std::at
     cache.store(enabled ? 1 : 0, std::memory_order_relaxed);
 }
 
+std::wstring LoadVersionPref(HWND hwndHint) {
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    wchar_t buf[64] = {};
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        DWORD dwSize = sizeof(buf);
+        if (Editor_RegQueryValue(eeHwnd, EEREG_EMEDITORPLUGIN, kPluginSection,
+                                 kRegValueVersion, REG_SZ,
+                                 reinterpret_cast<BYTE*>(buf), &dwSize, 0) == ERROR_SUCCESS) {
+            return buf;
+        }
+        return L"";
+    }
+    std::wstring iniPath = GetPortablePluginsIniPath();
+    if (!iniPath.empty()) {
+        GetPrivateProfileStringW(kPluginSection, kRegValueVersion, L"", buf,
+                                 static_cast<DWORD>(sizeof(buf) / sizeof(wchar_t)), iniPath.c_str());
+        return buf;
+    }
+    std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
+    DWORD dwSize = sizeof(buf);
+    if (RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), kRegValueVersion,
+                     RRF_RT_REG_SZ, nullptr, buf, &dwSize) == ERROR_SUCCESS) {
+        return buf;
+    }
+    return L"";
+}
+
+void SaveVersionPref(HWND hwndHint) {
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    DWORD bytes = static_cast<DWORD>((wcslen(kPluginVersionW) + 1) * sizeof(wchar_t));
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        if (Editor_RegSetValue(eeHwnd, EEREG_EMEDITORPLUGIN, kPluginSection,
+                               kRegValueVersion, REG_SZ,
+                               reinterpret_cast<const BYTE*>(kPluginVersionW), bytes, 0) == ERROR_SUCCESS) {
+            return;
+        }
+    }
+    std::wstring iniPath = GetPortablePluginsIniPath();
+    if (!iniPath.empty()) {
+        WritePrivateProfileStringW(kPluginSection, kRegValueVersion, kPluginVersionW, iniPath.c_str());
+        return;
+    }
+    std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
+    HKEY hKey = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE,
+                        nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+        RegSetValueExW(hKey, kRegValueVersion, 0, REG_SZ,
+                       reinterpret_cast<const BYTE*>(kPluginVersionW), bytes);
+        RegCloseKey(hKey);
+    }
+}
+
+// On any version change (upgrade or downgrade), reset all options to
+// defaults so stale settings from another build cannot carry over.
+void EnsurePrefsVersion(HWND hwndHint) {
+    bool expected = false;
+    if (!g_versionChecked.compare_exchange_strong(expected, true)) return;
+    if (LoadVersionPref(hwndHint) == kPluginVersionW) return;
+    SaveBoolPref(hwndHint, kRegValueNormalizeCompat, true, g_normalizeCompatCache);
+    SaveBoolPref(hwndHint, kRegValueUseCustomDict, false, g_useCustomDictCache);
+    SaveBoolPref(hwndHint, kRegValueUseAllThreads, false, g_useAllThreadsCache);
+    SaveBoolPref(hwndHint, kRegValueCapsSegment, false, g_capsSegmentCache);
+    SaveBoolPref(hwndHint, kRegValueAlignOfficial, true, g_alignOfficialCache);
+#ifdef OPENCC_MODE_T2S
+    SaveBoolPref(hwndHint, kRegValuePreferBigJieba, false, g_preferBigJiebaCache);
+    SaveBoolPref(hwndHint, kRegValueEnableExtChars, false, g_enableExtCache);
+#endif
+    SaveVersionPref(hwndHint);
+}
+
 inline bool LoadNormalizeCompatPref(HWND hwndHint) {
     return LoadBoolPref(hwndHint, kRegValueNormalizeCompat, true, g_normalizeCompatCache);
 }
@@ -294,6 +377,22 @@ int ComputeThreadCount(bool useAllThreads) {
     return std::max(1, std::min(logical, std::max(2, logical - 2)));
 }
 
+inline bool LoadCapsSegmentPref(HWND hwndHint) {
+    return LoadBoolPref(hwndHint, kRegValueCapsSegment, false, g_capsSegmentCache);
+}
+
+inline void SaveCapsSegmentPref(HWND hwndHint, bool enabled) {
+    SaveBoolPref(hwndHint, kRegValueCapsSegment, enabled, g_capsSegmentCache);
+}
+
+inline bool LoadAlignOfficialPref(HWND hwndHint) {
+    return LoadBoolPref(hwndHint, kRegValueAlignOfficial, true, g_alignOfficialCache);
+}
+
+inline void SaveAlignOfficialPref(HWND hwndHint, bool enabled) {
+    SaveBoolPref(hwndHint, kRegValueAlignOfficial, enabled, g_alignOfficialCache);
+}
+
 #ifdef OPENCC_MODE_T2S
 inline bool LoadPreferBigJiebaPref(HWND hwndHint) {
     return LoadBoolPref(hwndHint, kRegValuePreferBigJieba, false, g_preferBigJiebaCache);
@@ -303,12 +402,12 @@ inline void SavePreferBigJiebaPref(HWND hwndHint, bool enabled) {
     SaveBoolPref(hwndHint, kRegValuePreferBigJieba, enabled, g_preferBigJiebaCache);
 }
 
-inline bool LoadCapsEnablesExtPref(HWND hwndHint) {
-    return LoadBoolPref(hwndHint, kRegValueCapsEnablesExt, true, g_capsEnablesExtCache);
+inline bool LoadEnableExtPref(HWND hwndHint) {
+    return LoadBoolPref(hwndHint, kRegValueEnableExtChars, false, g_enableExtCache);
 }
 
-inline void SaveCapsEnablesExtPref(HWND hwndHint, bool enabled) {
-    SaveBoolPref(hwndHint, kRegValueCapsEnablesExt, enabled, g_capsEnablesExtCache);
+inline void SaveEnableExtPref(HWND hwndHint, bool enabled) {
+    SaveBoolPref(hwndHint, kRegValueEnableExtChars, enabled, g_enableExtCache);
 }
 #endif
 
@@ -337,8 +436,12 @@ struct PropsDlgCtx {
     bool useCustomDict;
     bool useAllThreads;
     bool preferBigJieba;
-    bool capsEnablesExt;
+    bool enableExtChars;
+    bool capsSegmentDisplay;
+    bool alignOfficial;
     HFONT hLinkFont = nullptr;
+    HICON hTitleIconSmall = nullptr;
+    HICON hTitleIconBig = nullptr;
 };
 
 void PopulateTwoColListView(HWND hLv,
@@ -400,6 +503,50 @@ void PopulateTwoColListView(HWND hLv,
     }
 }
 
+
+// Build an HICON from a toolbar bitmap resource (magenta = transparent),
+// for the properties dialog title bar: [繁] OpenCC S2T / [簡] OpenCC T2S.
+HICON MakeIconFromBitmapResource(UINT resId) {
+    HBITMAP hBmp = LoadBitmapW(g_hInst, MAKEINTRESOURCEW(resId));
+    if (!hBmp) return nullptr;
+    BITMAP bm = {};
+    if (!GetObjectW(hBmp, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0) {
+        DeleteObject(hBmp);
+        return nullptr;
+    }
+    const int w = bm.bmWidth, h = bm.bmHeight;
+    HDC hdc = GetDC(nullptr);
+    HDC hdcMem = hdc ? CreateCompatibleDC(hdc) : nullptr;
+    HBITMAP hMask = CreateBitmap(w, h, 1, 1, nullptr);
+    HICON hIcon = nullptr;
+    if (hdcMem && hMask) {
+        HGDIOBJ hOldBmp = SelectObject(hdcMem, hBmp);
+        HDC hdcMask = CreateCompatibleDC(hdc);
+        if (hdcMask) {
+            HGDIOBJ hOldMask = SelectObject(hdcMask, hMask);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    const bool transparent = GetPixel(hdcMem, x, y) == RGB(255, 0, 255);
+                    SetPixel(hdcMask, x, y, transparent ? RGB(255, 255, 255) : RGB(0, 0, 0));
+                }
+            }
+            SelectObject(hdcMask, hOldMask);
+            DeleteDC(hdcMask);
+            ICONINFO ii = {};
+            ii.fIcon = TRUE;
+            ii.hbmMask = hMask;
+            ii.hbmColor = hBmp;
+            hIcon = CreateIconIndirect(&ii);
+        }
+        SelectObject(hdcMem, hOldBmp);
+    }
+    if (hdcMem) DeleteDC(hdcMem);
+    if (hdc) ReleaseDC(nullptr, hdc);
+    if (hMask) DeleteObject(hMask);
+    DeleteObject(hBmp);
+    return hIcon;
+}
+
 INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     switch (uMsg) {
     case WM_INITDIALOG: {
@@ -412,6 +559,16 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 : PickLang(lid, L"OpenCC S2T - Properties", L"OpenCC S2T - 屬性與操作說明", L"OpenCC S2T - 属性与操作说明");
             SetWindowTextW(hDlg, title);
 
+            ctx->hTitleIconSmall = MakeIconFromBitmapResource(IDB_ICON_16);
+            ctx->hTitleIconBig = MakeIconFromBitmapResource(IDB_ICON_24);
+            if (ctx->hTitleIconSmall) {
+                SendMessageW(hDlg, WM_SETICON, ICON_SMALL,
+                             reinterpret_cast<LPARAM>(ctx->hTitleIconSmall));
+            }
+            if (ctx->hTitleIconBig) {
+                SendMessageW(hDlg, WM_SETICON, ICON_BIG,
+                             reinterpret_cast<LPARAM>(ctx->hTitleIconBig));
+            }
             SetDlgItemTextW(hDlg, IDC_GRP_USAGE, PickLang(
                 lid,
                 L"Usage (Toolbar Click)",
@@ -430,7 +587,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.6.7");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.7.0");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
             SetDlgItemTextW(hDlg, IDC_LBL_THREADS, PickLang(lid, L"Threads:", L"執行緒：", L"线程："));
             {
@@ -495,14 +652,29 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             ));
             CheckDlgButton(hDlg, IDC_CHK_PREFER_BIG_JIEBA, ctx->preferBigJieba ? BST_CHECKED : BST_UNCHECKED);
 
-            SetDlgItemTextW(hDlg, IDC_CHK_CAPS_ENABLES_EXT, PickLang(
+            SetDlgItemTextW(hDlg, IDC_CHK_ENABLE_EXT, PickLang(
                 lid,
-                L"Disable Ext chars (default ON)\n[Caps Lock enables; uncheck to invert]",
-                L"停用擴充字（預設勾選）\n[開啟 Caps Lock 改為啟用；取消勾選則反轉]",
-                L"停用扩展字（默认勾选）\n[开启 Caps Lock 改为启用；取消勾选则反转]"
+                L"Enable Ext chars (default OFF)",
+                L"啟用擴充字（預設關閉）",
+                L"启用扩展字（默认关闭）"
             ));
-            CheckDlgButton(hDlg, IDC_CHK_CAPS_ENABLES_EXT, ctx->capsEnablesExt ? BST_CHECKED : BST_UNCHECKED);
+            CheckDlgButton(hDlg, IDC_CHK_ENABLE_EXT, ctx->enableExtChars ? BST_CHECKED : BST_UNCHECKED);
 #endif
+            SetDlgItemTextW(hDlg, IDC_CHK_CAPS_SEGMENT, PickLang(
+                lid,
+                L"Turn on Caps Lock to show Jieba segmentation (default OFF)",
+                L"開啟 Caps Lock 來顯示結巴分詞（預設關閉）",
+                L"开启 Caps Lock 来显示结巴分词（默认关闭）"
+            ));
+            CheckDlgButton(hDlg, IDC_CHK_CAPS_SEGMENT, ctx->capsSegmentDisplay ? BST_CHECKED : BST_UNCHECKED);
+
+            SetDlgItemTextW(hDlg, IDC_CHK_ALIGN_OFFICIAL, PickLang(
+                lid,
+                L"Align OpenCC Behavior (default ON)",
+                L"對齊 OpenCC 行為（預設開啟）",
+                L"对齐 OpenCC 行为（默认开启）"
+            ));
+            CheckDlgButton(hDlg, IDC_CHK_ALIGN_OFFICIAL, ctx->alignOfficial ? BST_CHECKED : BST_UNCHECKED);
             SetDlgItemTextW(hDlg, IDOK, PickLang(lid, L"OK", L"確定", L"确定"));
             SetDlgItemTextW(hDlg, IDCANCEL, PickLang(lid, L"Cancel", L"取消", L"取消"));
 
@@ -520,14 +692,15 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"Ctrl + 點擊",  L"啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）" },
                         { L"Shift + 點擊", L"轉換地域用詞（TW2SP；同時按 Alt 時由 Alt 優先略過）" },
                         { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 T2S，優先於 Shift）" },
-                        { L"Caps Lock",    L"切換擴充字轉換（TSCharactersExt；預設對齊官方關閉）" }
+                        { L"開啟 Caps Lock", L"顯示結巴分詞（需勾選選項，搭配 Ctrl + 點擊；限 10 行／200 字元內）" }
                     };
                 } else {
                     shortcutRows = {
                         { L"直接點擊",     L"執行 S2TW 繁簡轉換（內建基準 + 較新官方覆寫）" },
                         { L"Ctrl + 點擊",  L"啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）" },
                         { L"Shift + 點擊", L"轉換地域用詞（S2TWP；同時按 Alt 時由 Alt 優先略過）" },
-                        { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 S2T，優先於 Shift）" }
+                        { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 S2T，優先於 Shift）" },
+                        { L"開啟 Caps Lock", L"顯示結巴分詞（需勾選選項，搭配 Ctrl + 點擊；限 10 行／200 字元內）" }
                     };
                 }
             } else if (lid == 2052 || lid == 4100) {
@@ -537,14 +710,15 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"Ctrl + 点击",  L"启用官方标准结巴分词（需于 dictionary\\ 放置词库）" },
                         { L"Shift + 点击", L"转换地域用词（TW2SP；同时按 Alt 时由 Alt 优先略过）" },
                         { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 T2S，优先于 Shift）" },
-                        { L"Caps Lock",    L"切换扩展字转换（TSCharactersExt；默认对齐官方关闭）" }
+                        { L"开启 Caps Lock", L"显示结巴分词（需勾选选项，搭配 Ctrl + 点击；限 10 行／200 字符内）" }
                     };
                 } else {
                     shortcutRows = {
                         { L"直接点击",     L"执行 S2TW 繁简转换（内置基准 + 较新官方覆盖）" },
                         { L"Ctrl + 点击",  L"启用官方标准结巴分词（需于 dictionary\\ 放置词库）" },
                         { L"Shift + 点击", L"转换地域用词（S2TWP；同时按 Alt 时由 Alt 优先略过）" },
-                        { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 S2T，优先于 Shift）" }
+                        { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 S2T，优先于 Shift）" },
+                        { L"开启 Caps Lock", L"显示结巴分词（需勾选选项，搭配 Ctrl + 点击；限 10 行／200 字符内）" }
                     };
                 }
             } else {
@@ -554,14 +728,15 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                         { L"Ctrl + Click",  L"Enable official cppjieba (requires dict in dictionary\\)" },
                         { L"Shift + Click", L"Convert regional idioms (TW2SP; Alt overrides Shift)" },
                         { L"Alt + Click",   L"Skip TW variants & idioms (pure T2S; overrides Shift)" },
-                        { L"Caps Lock",     L"Toggle extended chars (TSCharactersExt; default OFF)" }
+                        { L"Caps Lock ON", L"Show Jieba segmentation (opt-in; use with Ctrl + Click; max 10 lines / 200 chars)" }
                     };
                 } else {
                     shortcutRows = {
                         { L"Click",         L"Execute S2TW conversion (built-in + newer official dicts)" },
                         { L"Ctrl + Click",  L"Enable official cppjieba (requires dict in dictionary\\)" },
                         { L"Shift + Click", L"Convert regional idioms (S2TWP; Alt overrides Shift)" },
-                        { L"Alt + Click",   L"Skip TW variants & idioms (pure S2T; overrides Shift)" }
+                        { L"Alt + Click",   L"Skip TW variants & idioms (pure S2T; overrides Shift)" },
+                        { L"Caps Lock ON", L"Show Jieba segmentation (opt-in; use with Ctrl + Click; max 10 lines / 200 chars)" }
                     };
                 }
             }
@@ -737,9 +912,13 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 #ifdef OPENCC_MODE_T2S
                 ctx->preferBigJieba = (IsDlgButtonChecked(hDlg, IDC_CHK_PREFER_BIG_JIEBA) == BST_CHECKED);
                 SavePreferBigJiebaPref(ctx->hwndEditor, ctx->preferBigJieba);
-                ctx->capsEnablesExt = (IsDlgButtonChecked(hDlg, IDC_CHK_CAPS_ENABLES_EXT) == BST_CHECKED);
-                SaveCapsEnablesExtPref(ctx->hwndEditor, ctx->capsEnablesExt);
+                ctx->enableExtChars = (IsDlgButtonChecked(hDlg, IDC_CHK_ENABLE_EXT) == BST_CHECKED);
+                SaveEnableExtPref(ctx->hwndEditor, ctx->enableExtChars);
 #endif
+                ctx->capsSegmentDisplay = (IsDlgButtonChecked(hDlg, IDC_CHK_CAPS_SEGMENT) == BST_CHECKED);
+                SaveCapsSegmentPref(ctx->hwndEditor, ctx->capsSegmentDisplay);
+                ctx->alignOfficial = (IsDlgButtonChecked(hDlg, IDC_CHK_ALIGN_OFFICIAL) == BST_CHECKED);
+                SaveAlignOfficialPref(ctx->hwndEditor, ctx->alignOfficial);
             }
             EndDialog(hDlg, IDOK);
             return TRUE;
@@ -755,6 +934,14 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
         if (ctx && ctx->hLinkFont) {
             DeleteObject(ctx->hLinkFont);
             ctx->hLinkFont = nullptr;
+        }
+        if (ctx && ctx->hTitleIconSmall) {
+            DestroyIcon(ctx->hTitleIconSmall);
+            ctx->hTitleIconSmall = nullptr;
+        }
+        if (ctx && ctx->hTitleIconBig) {
+            DestroyIcon(ctx->hTitleIconBig);
+            ctx->hTitleIconBig = nullptr;
         }
         break;
     }
@@ -1011,12 +1198,11 @@ void RunPluginConversion(HWND hwndView) {
         cfg.useCustomDict = LoadUseCustomDictPref(hwndView);
         cfg.wantJieba = isCtrl;
         cfg.normalizeCompat = LoadNormalizeCompatPref(hwndView);
+        cfg.alignOfficial = LoadAlignOfficialPref(hwndView);
 #ifdef OPENCC_MODE_T2S
         cfg.preferBigJieba = LoadPreferBigJiebaPref(hwndView);
-        const bool capsEnablesExt = LoadCapsEnablesExtPref(hwndView);
-        cfg.charactersExt = capsEnablesExt ? isCapsLockOn : !isCapsLockOn;
+        cfg.charactersExt = LoadEnableExtPref(hwndView);
 #else
-        (void)isCapsLockOn;
         cfg.preferBigJieba = false;
         cfg.charactersExt = false;
 #endif
@@ -1027,6 +1213,22 @@ void RunPluginConversion(HWND hwndView) {
         std::string buildErr;
         auto engine = opencc_ee::EngineCache::Instance().GetOrBuild(cfg, buildErr);
         if (!engine) {
+            const std::string kFmtPrefix = "INVALID_UTF8:";
+            if (buildErr.rfind(kFmtPrefix, 0) == 0) {
+                // External dictionary is not valid UTF-8: forbid conversion,
+                // leave the document untouched, and name the offending file.
+                std::string fileUtf8 = buildErr.substr(kFmtPrefix.size());
+                std::u16string fileU16 = opencc_ee::Utf8ToUtf16(fileUtf8.data(), fileUtf8.size());
+                std::wstring fileW(reinterpret_cast<const wchar_t*>(fileU16.data()), fileU16.size());
+                std::wstring msg = PickLang(
+                    langId,
+                    L"OpenCC Plugin: external dictionary is not valid UTF-8; conversion cancelled: ",
+                    L"OpenCC Plugin 外部詞庫非 UTF-8，已取消轉換：",
+                    L"OpenCC Plugin 外部词库非 UTF-8，已取消转换："
+                ) + fileW;
+                MessageBoxW(hwndView, msg.c_str(), L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                return;
+            }
             const wchar_t* errMsg = PickLang(
                 langId,
                 L"⚠️ OpenCC Plugin engine initialization failed.",
@@ -1035,6 +1237,59 @@ void RunPluginConversion(HWND hwndView) {
             );
             Editor_SetStatusW(hwndView, errMsg, 0);
             return;
+        }
+
+        // Jieba segmentation display (opt-in checkbox + Caps Lock ON + Ctrl + click,
+        // macro-version semantics). Plain click never triggers this.
+        if (isCtrl && isCapsLockOn && engine->effectiveJieba &&
+            LoadCapsSegmentPref(hwndView)) {
+            opencc_ee::U16Buffer segBuf;
+            size_t segLen = ReadSelectionU16(hwndView, segBuf);
+            if (segLen == 0) {
+                SNDMSG(hwndView, EE_EXEC_COMMAND, static_cast<WPARAM>(EEID_SELECT_WORD), 0);
+                segLen = ReadSelectionU16(hwndView, segBuf);
+            }
+            if (segLen == 0) {
+                Editor_SetStatusW(hwndView, PickLang(
+                    langId,
+                    L"ℹ️ No text selected to show segmentation.",
+                    L"ℹ️ 未選取任何可顯示分詞的文字。",
+                    L"ℹ️ 未选取任何可显示分词的文本。"
+                ), 0);
+                return;
+            }
+            const size_t segLines = CountBufferLines(segBuf.data(), segLen);
+            if (segLines > 10 || segLen > 200) {
+                // Popup like the invalid-UTF-8 warning: Caps Lock may have
+                // been left on by mistake, so a status-bar note is too easy
+                // to miss.
+                const wchar_t* limitMsg = PickLang(
+                    langId,
+                    L"Jieba segmentation display is limited to 10 lines / 200 characters; cancelled.",
+                    L"結巴分詞顯示限制為 10 行／200 字元以內，已取消。",
+                    L"结巴分词显示限制为 10 行／200 字符以内，已取消。"
+                );
+                MessageBoxW(hwndView, limitMsg, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            std::u16string segmented = engine->SegmentJieba(segBuf.data(), segLen);
+            if (!segmented.empty()) {
+                EditorUiGuard guard(hwndView);
+                Editor_InsertW(hwndView,
+                               reinterpret_cast<LPCWSTR>(segmented.c_str()), false);
+                guard.Restore();
+                int64_t segCount = 0;
+                for (char16_t c : segmented) if (c == u'/') ++segCount;
+                wchar_t segStatus[160];
+                std::swprintf(segStatus, 160, PickLang(
+                    langId,
+                    L"✅ OpenCC Plugin Jieba segmentation [%lld segments]",
+                    L"✅ OpenCC Plugin 結巴分詞顯示 [共 %lld 段]",
+                    L"✅ OpenCC Plugin 结巴分词显示 [共 %lld 段]"),
+                    static_cast<long long>(segCount));
+                Editor_SetStatusW(hwndView, segStatus, 0);
+                return;
+            }
         }
 
         // 2. Inspect selection mode
@@ -1590,9 +1845,12 @@ void RunPluginConversion(HWND hwndView) {
         std::wstring regTC = useRegional ? L"轉換地域用詞，" : L"";
         std::wstring regSC = useRegional ? L"转换地域用词，" : L"";
 
-        std::wstring jiebaTC = engine->effectiveJieba ? L"結巴分詞，" : L"";
-        std::wstring jiebaSC = engine->effectiveJieba ? L"结巴分词，" : L"";
-        std::wstring jiebaEN = engine->effectiveJieba ? L"Jieba, " : L"";
+        std::wstring jiebaTC = engine->effectiveJieba ? L"結巴分詞，"
+            : (engine->jiebaDictMissing ? L"結巴分詞(⚠️缺詞庫)，" : L"");
+        std::wstring jiebaSC = engine->effectiveJieba ? L"结巴分词，"
+            : (engine->jiebaDictMissing ? L"结巴分词(⚠️缺词库)，" : L"");
+        std::wstring jiebaEN = engine->effectiveJieba ? L"Jieba, "
+            : (engine->jiebaDictMissing ? L"Jieba (⚠️dict missing), " : L"");
 
         std::wstring extTC = (kIsT2S && cfg.charactersExt) ? L"擴充字，" : L"";
         std::wstring extSC = (kIsT2S && cfg.charactersExt) ? L"扩展字，" : L"";
@@ -1610,10 +1868,14 @@ void RunPluginConversion(HWND hwndView) {
         if (totalReplaced == 0) {
             if (langId == 1028 || langId == 3076 || langId == 5124) {
                 status = L"ℹ️ 內容未包含需要變更的文字，未執行 " + std::wstring(modeTC) +
-                         (useRegional ? L"，轉換地域用詞" : L"") + L" 轉換 [耗時 " + elapsedStr + L" 秒]";
+                         (useRegional ? L"，轉換地域用詞" : L"") +
+                         (engine->jiebaDictMissing ? L"，結巴分詞(⚠️缺詞庫)" : L"") +
+                         L" 轉換 [耗時 " + elapsedStr + L" 秒]";
             } else if (langId == 2052 || langId == 4100) {
                 status = L"ℹ️ 内容未包含需要变更的文本，未运行 " + std::wstring(modeSC) +
-                         (useRegional ? L"，转换地域用词" : L"") + L" 转换 [耗时 " + elapsedStr + L" 秒]";
+                         (useRegional ? L"，转换地域用词" : L"") +
+                         (engine->jiebaDictMissing ? L"，结巴分词(⚠️缺词库)" : L"") +
+                         L" 转换 [耗时 " + elapsedStr + L" 秒]";
             } else {
                 status = L"ℹ️ OpenCC Plugin: no text requiring changes was found [" + elapsedStr + L" s].";
             }
@@ -1745,12 +2007,14 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
         ctx.normalizeCompat = LoadNormalizeCompatPref(ctx.hwndEditor);
         ctx.useCustomDict = LoadUseCustomDictPref(ctx.hwndEditor);
         ctx.useAllThreads = LoadUseAllThreadsPref(ctx.hwndEditor);
+        ctx.capsSegmentDisplay = LoadCapsSegmentPref(ctx.hwndEditor);
+        ctx.alignOfficial = LoadAlignOfficialPref(ctx.hwndEditor);
 #ifdef OPENCC_MODE_T2S
         ctx.preferBigJieba = LoadPreferBigJiebaPref(ctx.hwndEditor);
-        ctx.capsEnablesExt = LoadCapsEnablesExtPref(ctx.hwndEditor);
+        ctx.enableExtChars = LoadEnableExtPref(ctx.hwndEditor);
 #else
         ctx.preferBigJieba = false;
-        ctx.capsEnablesExt = false;
+        ctx.enableExtChars = false;
 #endif
         DialogBoxParamW(g_hInst, MAKEINTRESOURCEW(IDD_PROPERTIES), hwnd,
                         PropertiesDlgProc, reinterpret_cast<LPARAM>(&ctx));
