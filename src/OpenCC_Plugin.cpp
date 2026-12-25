@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.7.0
+// Version: 0.0.7.1
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -50,8 +50,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.7.0";
-static constexpr const char*    kPluginVersionA = "0.0.7.0";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.7.1";
+static constexpr const char*    kPluginVersionA = "0.0.7.1";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
@@ -181,6 +181,10 @@ std::wstring GetPortablePluginsIniPath() {
 }
 
 void EnsurePrefsVersion(HWND hwndHint);
+std::atomic<bool> g_prefCorruptWarned{ false };
+std::atomic<bool> g_prefCorruptPending{ false };
+
+void SaveBoolPref(HWND hwndHint, const wchar_t* valueName, bool enabled, std::atomic<int>& cache);
 
 bool LoadBoolPref(HWND hwndHint, const wchar_t* valueName, bool defaultVal, std::atomic<int>& cache) {
     EnsurePrefsVersion(hwndHint);
@@ -190,6 +194,7 @@ bool LoadBoolPref(HWND hwndHint, const wchar_t* valueName, bool defaultVal, std:
     bool result = defaultVal;
     HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
     bool loaded = false;
+    bool corrupt = false;
 
     // Primary: EmEditor's native settings API (automatically chooses Registry or eePlugins.ini)
     if (eeHwnd && IsWindow(eeHwnd)) {
@@ -206,7 +211,12 @@ bool LoadBoolPref(HWND hwndHint, const wchar_t* valueName, bool defaultVal, std:
             0
         );
         if (rc == ERROR_SUCCESS) {
-            result = (dwVal != 0);
+            if (dwSize == sizeof(DWORD) && (dwVal == 0u || dwVal == 1u)) {
+                result = (dwVal != 0u);
+            } else {
+                result = defaultVal;
+                corrupt = true;
+            }
             loaded = true;
         }
     }
@@ -215,17 +225,41 @@ bool LoadBoolPref(HWND hwndHint, const wchar_t* valueName, bool defaultVal, std:
     if (!loaded) {
         std::wstring iniPath = GetPortablePluginsIniPath();
         if (!iniPath.empty()) {
-            UINT v = GetPrivateProfileIntW(kPluginSection, valueName, defaultVal ? 1u : 0u, iniPath.c_str());
-            result = (v != 0);
+            wchar_t sBuf[32] = {};
+            GetPrivateProfileStringW(kPluginSection, valueName, L"", sBuf, 32, iniPath.c_str());
+            if (sBuf[0] == L'\0') {
+                result = defaultVal;
+            } else if (std::wcscmp(sBuf, L"0") == 0) {
+                result = false;
+            } else if (std::wcscmp(sBuf, L"1") == 0) {
+                result = true;
+            } else {
+                result = defaultVal;
+                corrupt = true;
+            }
         } else {
             std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
             DWORD dwVal = defaultVal ? 1u : 0u;
             DWORD dwSize = sizeof(dwVal);
-            if (RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), valueName,
-                             RRF_RT_REG_DWORD, nullptr, &dwVal, &dwSize) == ERROR_SUCCESS) {
-                result = (dwVal != 0);
+            LRESULT rc = RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), valueName,
+                                      RRF_RT_REG_DWORD, nullptr, &dwVal, &dwSize);
+            if (rc == ERROR_SUCCESS) {
+                if (dwSize == sizeof(DWORD) && (dwVal == 0u || dwVal == 1u)) {
+                    result = (dwVal != 0u);
+                } else {
+                    result = defaultVal;
+                    corrupt = true;
+                }
             }
         }
+    }
+
+    if (corrupt) {
+        SaveBoolPref(hwndHint, valueName, defaultVal, cache);
+        if (!g_prefCorruptWarned.exchange(true, std::memory_order_relaxed)) {
+            g_prefCorruptPending.store(true, std::memory_order_relaxed);
+        }
+        return defaultVal;
     }
 
     cache.store(result ? 1 : 0, std::memory_order_relaxed);
@@ -587,7 +621,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
                 L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.7.0");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.7.1");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
             SetDlgItemTextW(hDlg, IDC_LBL_THREADS, PickLang(lid, L"Threads:", L"執行緒：", L"线程："));
             {
@@ -1272,14 +1306,13 @@ void RunPluginConversion(HWND hwndView) {
                 MessageBoxW(hwndView, limitMsg, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
                 return;
             }
-            std::u16string segmented = engine->SegmentJieba(segBuf.data(), segLen);
+            int64_t segCount = 0;
+            std::u16string segmented = engine->SegmentJieba(segBuf.data(), segLen, &segCount);
             if (!segmented.empty()) {
                 EditorUiGuard guard(hwndView);
                 Editor_InsertW(hwndView,
                                reinterpret_cast<LPCWSTR>(segmented.c_str()), false);
                 guard.Restore();
-                int64_t segCount = 0;
-                for (char16_t c : segmented) if (c == u'/') ++segCount;
                 wchar_t segStatus[160];
                 std::swprintf(segStatus, 160, PickLang(
                     langId,
@@ -1757,6 +1790,7 @@ void RunPluginConversion(HWND hwndView) {
 
                 const bool multiChunk = (chunkList.size() > 1);
                 POINT_PTR realBottom = ptBottom;
+                size_t totalCharsRead = 0;
 
                 for (size_t ci = 0; ci < chunkList.size(); ++ci) {
                     const LineChunk& ch = chunkList[ci];
@@ -1778,6 +1812,7 @@ void RunPluginConversion(HWND hwndView) {
 
                     size_t len = ReadSelectionU16(hwndView, inBuf);
                     if (len == 0) continue;
+                    totalCharsRead += len;
 
                     POINT_PTR ptEndBefore = { 0, 0 };
                     Editor_GetSelEnd(hwndView, POS_LOGICAL_W, &ptEndBefore);
@@ -1795,6 +1830,20 @@ void RunPluginConversion(HWND hwndView) {
                     }
                 }
 
+                if (estLen > 0 && static_cast<int64_t>(estLen) > static_cast<int64_t>(totalCharsRead) + 1024 &&
+                    totalCharsRead < (estLen / 100) * 99 + ((estLen % 100) * 99) / 100) {
+                    wchar_t warnBuf[320];
+                    std::swprintf(warnBuf, 320, PickLang(
+                        langId,
+                        L"Warning: only %llu / %llu UTF-16 chars were read (%zu chunks). Some text may not have been converted.",
+                        L"⚠️ 警告：實際僅讀取 %llu / %llu 字元（共 %zu 區塊），部分文字可能未完成轉換。",
+                        L"⚠️ 警告：实际仅读取 %llu / %llu 字符（共 %zu 区块），部分文本可能未完成转换。"),
+                        static_cast<unsigned long long>(totalCharsRead),
+                        static_cast<unsigned long long>(estLen),
+                        chunkList.size());
+                    MessageBoxW(hwndView, warnBuf, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                }
+
                 savedRestoreStart = ptTop;
                 savedRestoreEnd = realBottom;
                 hasSavedLogicalRestore = true;
@@ -1808,6 +1857,15 @@ void RunPluginConversion(HWND hwndView) {
             }
 
             guard.Restore();
+        }
+
+        if (g_prefCorruptPending.exchange(false, std::memory_order_relaxed)) {
+            MessageBoxW(hwndView, PickLang(
+                langId,
+                L"OpenCC Plugin detected an invalid stored option value and reset it to default.",
+                L"OpenCC Plugin 偵測到異常設定值，已自動重設為預設值。",
+                L"OpenCC Plugin 检测到异常设置值，已自动重设为默认值。"),
+                L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
         }
 
         // Refresh CSV Cell Bar when editing inline text inside a CSV cell/bar (never on full cell-grid selection!)

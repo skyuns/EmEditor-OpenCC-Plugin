@@ -1,8 +1,9 @@
 // ============================================================================
 // OpenCC_Core.hpp — Minimal High-Speed Multi-Threaded OpenCC Engine (C++17)
 //
-// Aligned with official BYVoid/OpenCC (commit f1b7312):
+// Aligned with official BYVoid/OpenCC (commit 553a897):
 //   - Single-pass pre-merged conversion tables (S2TW / TW2S / S2T / T2S)
+//   - Two-stage per-segment alignment for s2twp_jieba / tw2sp_jieba when enabled
 //   - Compact O(1) CJK Compatibility Ideographs table (Compat_Table.hpp)
 //     with optional dictionary/CJK_Compatibility_Ideographs.txt override
 //   - Official standard Jieba segmentation (pure cppjieba log(freq/sum),
@@ -17,6 +18,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -55,17 +57,34 @@ inline void ParallelFor(int count, int maxThreads, const std::function<void(int)
         return;
     }
     int workers = (count < maxThreads) ? count : maxThreads;
+    std::mutex errMutex;
+    std::exception_ptr firstErr;
+    std::atomic<bool> failed{false};
+    auto recordErr = [&](std::exception_ptr ep) {
+        failed.store(true, std::memory_order_release);
+        std::lock_guard<std::mutex> lk(errMutex);
+        if (!firstErr) firstErr = std::move(ep);
+    };
 #ifdef _WIN32
     struct TaskCtx {
         const std::function<void(int)>* fn;
         std::atomic<int> nextIdx{0};
         int count;
+        std::atomic<bool>* failed;
+        std::mutex* errMutex;
+        std::exception_ptr* firstErr;
         static DWORD WINAPI Run(LPVOID param) {
             TaskCtx* c = static_cast<TaskCtx*>(param);
-            while (true) {
-                int idx = c->nextIdx.fetch_add(1, std::memory_order_relaxed);
-                if (idx >= c->count) break;
-                (*c->fn)(idx);
+            try {
+                while (!c->failed->load(std::memory_order_acquire)) {
+                    int idx = c->nextIdx.fetch_add(1, std::memory_order_relaxed);
+                    if (idx >= c->count) break;
+                    (*c->fn)(idx);
+                }
+            } catch (...) {
+                c->failed->store(true, std::memory_order_release);
+                std::lock_guard<std::mutex> lk(*c->errMutex);
+                if (!*c->firstErr) *c->firstErr = std::current_exception();
             }
             return 0;
         }
@@ -73,6 +92,9 @@ inline void ParallelFor(int count, int maxThreads, const std::function<void(int)
     TaskCtx ctx;
     ctx.fn = &fn;
     ctx.count = count;
+    ctx.failed = &failed;
+    ctx.errMutex = &errMutex;
+    ctx.firstErr = &firstErr;
 
     std::vector<HANDLE> handles;
     handles.reserve(static_cast<size_t>(workers - 1));
@@ -85,21 +107,33 @@ inline void ParallelFor(int count, int maxThreads, const std::function<void(int)
         WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), TRUE, INFINITE);
         for (HANDLE h : handles) CloseHandle(h);
     }
+    (void)recordErr;
 #else
     std::atomic<int> nextIdx{0};
     auto workerFn = [&]() {
-        while (true) {
-            int idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
-            if (idx >= count) break;
-            fn(idx);
+        try {
+            while (!failed.load(std::memory_order_acquire)) {
+                int idx = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                if (idx >= count) break;
+                fn(idx);
+            }
+        } catch (...) {
+            recordErr(std::current_exception());
         }
     };
     std::vector<std::thread> threads;
     threads.reserve(static_cast<size_t>(workers - 1));
-    for (int w = 1; w < workers; ++w) threads.emplace_back(workerFn);
+    try {
+        for (int w = 1; w < workers; ++w) threads.emplace_back(workerFn);
+    } catch (...) {
+        recordErr(std::current_exception());
+    }
     workerFn();
-    for (auto& t : threads) t.join();
+    for (auto& t : threads) {
+        if (t.joinable()) t.join();
+    }
 #endif
+    if (firstErr) std::rethrow_exception(firstErr);
 }
 
 inline void ParallelWorkers(int workers, const std::function<void(int)>& fn) {
@@ -107,13 +141,26 @@ inline void ParallelWorkers(int workers, const std::function<void(int)>& fn) {
         fn(0);
         return;
     }
+    std::mutex errMutex;
+    std::exception_ptr firstErr;
+    auto recordErr = [&](std::exception_ptr ep) {
+        std::lock_guard<std::mutex> lk(errMutex);
+        if (!firstErr) firstErr = std::move(ep);
+    };
 #ifdef _WIN32
     struct WorkerArg {
         const std::function<void(int)>* fn;
         int id;
+        std::mutex* errMutex;
+        std::exception_ptr* firstErr;
         static DWORD WINAPI Run(LPVOID p) {
             WorkerArg* a = static_cast<WorkerArg*>(p);
-            (*a->fn)(a->id);
+            try {
+                (*a->fn)(a->id);
+            } catch (...) {
+                std::lock_guard<std::mutex> lk(*a->errMutex);
+                if (!*a->firstErr) *a->firstErr = std::current_exception();
+            }
             return 0;
         }
     };
@@ -123,21 +170,55 @@ inline void ParallelWorkers(int workers, const std::function<void(int)>& fn) {
     for (int w = 1; w < workers; ++w) {
         args[w].fn = &fn;
         args[w].id = w;
+        args[w].errMutex = &errMutex;
+        args[w].firstErr = &firstErr;
         HANDLE h = CreateThread(nullptr, 0, &WorkerArg::Run, &args[w], 0, nullptr);
         if (h) handles.push_back(h);
+        else {
+            // Fallback: run inline on caller if OS refused thread creation
+            args[w].errMutex = &errMutex;
+            args[w].firstErr = &firstErr;
+            WorkerArg::Run(&args[w]);
+        }
     }
-    fn(0);
+    args[0].fn = &fn;
+    args[0].id = 0;
+    args[0].errMutex = &errMutex;
+    args[0].firstErr = &firstErr;
+    WorkerArg::Run(&args[0]);
     if (!handles.empty()) {
         WaitForMultipleObjects(static_cast<DWORD>(handles.size()), handles.data(), TRUE, INFINITE);
         for (HANDLE h : handles) CloseHandle(h);
     }
+    (void)recordErr;
 #else
     std::vector<std::thread> threads;
     threads.reserve(static_cast<size_t>(workers - 1));
-    for (int w = 1; w < workers; ++w) threads.emplace_back([&, w]() { fn(w); });
-    fn(0);
-    for (auto& t : threads) t.join();
+    int spawned = 1;
+    try {
+        for (; spawned < workers; ++spawned) {
+            int wid = spawned;
+            threads.emplace_back([&, wid]() {
+                try {
+                    fn(wid);
+                } catch (...) {
+                    recordErr(std::current_exception());
+                }
+            });
+        }
+    } catch (...) {
+        recordErr(std::current_exception());
+    }
+    try {
+        fn(0);
+    } catch (...) {
+        recordErr(std::current_exception());
+    }
+    for (auto& t : threads) {
+        if (t.joinable()) t.join();
+    }
 #endif
+    if (firstErr) std::rethrow_exception(firstErr);
 }
 
 // ============================================================================
@@ -756,6 +837,7 @@ public:
     bool effectiveTwVariants = false;
     bool effectiveTwPhrases = false;
     bool effectiveCustomDict = false;
+    size_t twoStageRiskWords = 0;
     std::vector<std::pair<std::u16string, uint64_t>> watchedFiles;
 
     static constexpr int32_t FAST_CHANGED_BIT       = 0x00010000;
@@ -931,6 +1013,9 @@ public:
         // TW-spelled keys derived from baseTS phrases (T2S only); flagged for
         // the align-official protection guard after the Trie is built.
         std::unordered_set<std::u16string> derivedKeys;
+        const bool wantTwoStageJieba = (cfg_.alignOfficial && cfg_.wantJieba && !cfg_.isAlt && enableTwPhrases);
+        std::unordered_map<std::u16string, std::u16string> twoStage1Map;
+        std::unordered_map<std::u16string, std::u16string> twoStage2Map;
 
         if (!cfg_.isT2S) {
             // ================= S2TW / S2T (Single-Pass Pre-Merge) =================
@@ -1124,6 +1209,17 @@ public:
                         }
                     }
                 }
+                if (wantTwoStageJieba) {
+                    twoStage1Map.swap(baseST);
+                    twoStage2Map.reserve(twPhraseMap.size() + twCharMap.size());
+                    for (const auto& kv : twPhraseMap) {
+                        if (shouldKeep(kv.first, kv.second)) twoStage2Map.emplace(kv.first, kv.second);
+                    }
+                    for (const auto& kv : twCharMap) {
+                        std::u16string k(1, kv.first);
+                        if (kv.second != k) twoStage2Map.emplace(std::move(k), kv.second);
+                    }
+                }
             } else {
                 // Pure S2T (Alt pressed)
                 for (const auto& kv : baseST) {
@@ -1203,6 +1299,9 @@ public:
                     std::unordered_map<std::u16string, std::u16string> twRevRegMap;
                     ParseBaseDict(rawTwPhrasesRev, false, twRevRegMap);
                     for (const auto& kv : twRevRegMap) {
+                        if (wantTwoStageJieba && shouldKeep(kv.first, kv.second)) {
+                            twoStage1Map.emplace(kv.first, kv.second);
+                        }
                         if (finalDict.find(kv.first) != finalDict.end()) continue;
                         auto ex = exceptionMap.find(kv.first);
                         if (ex != exceptionMap.end()) {
@@ -1216,6 +1315,9 @@ public:
                 std::unordered_map<std::u16string, std::u16string> twRevPhrases;
                 ParseBaseDict(rawTwVarRevPhrases, false, twRevPhrases);
                 for (const auto& kv : twRevPhrases) {
+                    if (wantTwoStageJieba && shouldKeep(kv.first, kv.second)) {
+                        twoStage1Map.emplace(kv.first, kv.second);
+                    }
                     if (finalDict.find(kv.first) != finalDict.end()) continue;
                     auto ex = exceptionMap.find(kv.first);
                     if (ex != exceptionMap.end()) {
@@ -1233,6 +1335,9 @@ public:
             if (!cfg_.isAlt) {
                 for (const auto& kv : twRevChar) {
                     std::u16string twKey(1, kv.first);
+                    if (wantTwoStageJieba && kv.second != kv.first) {
+                        twoStage1Map.emplace(twKey, std::u16string(1, kv.second));
+                    }
                     if (finalDict.find(twKey) != finalDict.end()) continue;
                     auto ex = exceptionMap.find(twKey);
                     if (ex != exceptionMap.end()) {
@@ -1255,7 +1360,6 @@ public:
                     finalDict.emplace(kv.first, kv.second);
                 }
             }
-
             if (!cfg_.isAlt) {
                 // Phrase keys in baseTS containing any T char with a TW variant -> also add TW-spelled key!
                 std::unordered_map<char16_t, char16_t> twFwdChar;
@@ -1281,6 +1385,9 @@ public:
                         }
                     }
                 }
+            }
+            if (wantTwoStageJieba) {
+                twoStage2Map.swap(baseTS);
             }
             for (const auto& kv : exceptionMap) {
                 if (finalDict.find(kv.first) == finalDict.end() && shouldKeep(kv.first, kv.second)) {
@@ -1507,6 +1614,90 @@ public:
             }
         }
 
+        // 8. Build exact two-stage per-segment tables for s2twp_jieba / tw2sp_jieba
+        //    only when alignOfficial is ON and Jieba actually loaded.
+        twoStageJiebaEnabled_ = (wantTwoStageJieba && effectiveJieba);
+        stage1_.Clear();
+        stage2_.Clear();
+        exStage_.Clear();
+        std::memset(twoStageFirstBits_, 0, sizeof(twoStageFirstBits_));
+        std::memset(twoStageSecondBits_, 0, sizeof(twoStageSecondBits_));
+        std::memset(twoStageForceBits_, 0, sizeof(twoStageForceBits_));
+        hasTwoStageForce_ = false;
+        if (twoStageJiebaEnabled_) {
+            BuildStageTable(twoStage1Map, stage1_);
+            BuildStageTable(twoStage2Map, stage2_);
+            if (!exceptionMap.empty()) {
+                BuildStageTable(exceptionMap, exStage_);
+            }
+
+            uint64_t s2FirstChars[1024] = {};
+            uint64_t s2NonFirstChars[1024] = {};
+            std::unordered_set<std::u16string> s2Prefixes;
+            size_t maxS2PrefLen = 0;
+
+            for (const auto& kv : twoStage2Map) {
+                const std::u16string& k = kv.first;
+                if (k.size() < 2) continue;
+                char16_t c0 = k[0];
+                s2FirstChars[c0 >> 6] |= (1ULL << (c0 & 63));
+                twoStageFirstBits_[c0 >> 6] |= (1ULL << (c0 & 63));
+                for (size_t idx = 1; idx < k.size(); ++idx) {
+                    char16_t ci = k[idx];
+                    s2NonFirstChars[ci >> 6] |= (1ULL << (ci & 63));
+                    twoStageSecondBits_[ci >> 6] |= (1ULL << (ci & 63));
+                    s2Prefixes.insert(k.substr(0, idx));
+                    if (idx > maxS2PrefLen) maxS2PrefLen = idx;
+                }
+            }
+
+            for (const auto& kv : twoStage1Map) {
+                const std::u16string& k = kv.first;
+                const std::u16string& v = kv.second;
+                if (k.empty()) continue;
+                char16_t k0 = k[0];
+                if (k.size() == 1) {
+                    if (v.size() >= 2) {
+                        twoStageForceBits_[k0 >> 6] |= (1ULL << (k0 & 63));
+                        hasTwoStageForce_ = true;
+                    }
+                    for (char16_t ch : v) {
+                        if ((s2FirstChars[ch >> 6] >> (ch & 63)) & 1ULL) {
+                            twoStageFirstBits_[k0 >> 6] |= (1ULL << (k0 & 63));
+                        }
+                        if ((s2NonFirstChars[ch >> 6] >> (ch & 63)) & 1ULL) {
+                            twoStageSecondBits_[k0 >> 6] |= (1ULL << (k0 & 63));
+                        }
+                    }
+                } else {
+                    size_t maxL = std::min(v.size(), maxS2PrefLen);
+                    for (size_t l = 1; l <= maxL; ++l) {
+                        if (s2Prefixes.count(v.substr(v.size() - l, l)) != 0) {
+                            twoStageFirstBits_[k0 >> 6] |= (1ULL << (k0 & 63));
+                            break;
+                        }
+                    }
+                    if (!v.empty()) {
+                        char16_t v0 = v[0];
+                        if ((s2NonFirstChars[v0 >> 6] >> (v0 & 63)) & 1ULL) {
+                            twoStageSecondBits_[k0 >> 6] |= (1ULL << (k0 & 63));
+                        }
+                    }
+                }
+            }
+
+            if (!exceptionMap.empty()) {
+                for (const auto& kv : exceptionMap) {
+                    if (!kv.first.empty()) {
+                        char16_t k0 = kv.first[0];
+                        twoStageForceBits_[k0 >> 6] |= (1ULL << (k0 & 63));
+                        hasTwoStageForce_ = true;
+                    }
+                }
+            }
+            MarkTwoStageRiskJiebaWords();
+        }
+
         jiebaDictMissing = (cfg_.wantJieba && !effectiveJieba);
         return true;
     }
@@ -1634,7 +1825,8 @@ public:
     // segment (macro-version behaviour; no conversion is applied).
     // Caller guarantees effectiveJieba and a short input (<=200 chars).
     // ------------------------------------------------------------------------
-    std::u16string SegmentJieba(const char16_t* inputBuf, size_t totalLen) const {
+    std::u16string SegmentJieba(const char16_t* inputBuf, size_t totalLen, int64_t* outSegCount = nullptr) const {
+        if (outSegCount) *outSegCount = 0;
         std::u16string out;
         if (!inputBuf || totalLen == 0 || !effectiveJieba) return out;
 
@@ -1765,15 +1957,17 @@ public:
                 if (IsHmmUnit(localInput, len, ptr, wL, routeNode[ptr])) {
                     size_t endPtr = nxt;
                     bool hasAstral = (wL == 2);
+                    size_t runeCount = 1;
                     while (endPtr < len) {
                         size_t w2 = routeLen[endPtr];
                         if (w2 == 0) w2 = 1;
                         if (IsHmmUnit(localInput, len, endPtr, w2, routeNode[endPtr])) {
                             if (w2 == 2) hasAstral = true;
                             endPtr += w2;
+                            ++runeCount;
                         } else break;
                     }
-                    if (endPtr - ptr > 1) {
+                    if (runeCount > 1) {
                         RunViterbi(hmm_.get(), ws, localInput, ptr, endPtr - ptr, hasAstral);
                     }
                     ptr = endPtr;
@@ -1784,6 +1978,7 @@ public:
         }
 
         out.reserve(len + len / 2 + 1);
+        int64_t segCount = 0;
         size_t i = 0;
         while (i < len) {
             size_t segLen;
@@ -1802,8 +1997,10 @@ public:
             }
             out.append(localInput + i, segLen);
             out.push_back(u'/');
+            ++segCount;
             i += segLen;
         }
+        if (outSegCount) *outSegCount = segCount;
         return out;
     }
 
@@ -1839,6 +2036,7 @@ private:
     static constexpr uint8_t DERIVED_KEY_BIT = 0x08;
     static constexpr uint8_t PROTECT_WORD_BIT   = 0x10;
     static constexpr uint8_t PROTECT_PREFIX_BIT = 0x20;
+    static constexpr uint8_t TWO_STAGE_RISK_BIT = 0x40;
 
     // True when a protection phrase starts strictly inside the candidate
     // derived key at pos..pos+candLen and extends past its end in the input.
@@ -1871,10 +2069,383 @@ private:
 
     static constexpr char16_t FAST_SKIP_LIMIT = 0x2000;
 
+    // Lightweight per-stage FMM table for exact two-stage conversion inside
+    // s2twp_jieba / tw2sp_jieba segments when alignOfficial is ON.
+    struct StageTable {
+        std::unique_ptr<TrieArena> arena;
+        std::vector<TrieNode*> roots;
+        std::vector<int32_t> fastChar; // >=0: 1->1 char; -1: consult roots[c]
+        uint64_t multiStartBits[1024] = {}; // 8 KB L1-resident bitset for keys len >= 2
+        bool hasAnyMulti = false;
+        bool populated = false;
+
+        void Clear() {
+            arena.reset();
+            roots.clear();
+            fastChar.clear();
+            std::memset(multiStartBits, 0, sizeof(multiStartBits));
+            hasAnyMulti = false;
+            populated = false;
+        }
+    };
+
+    bool twoStageJiebaEnabled_ = false;
+    uint64_t twoStageFirstBits_[1024] = {};
+    uint64_t twoStageSecondBits_[1024] = {};
+    uint64_t twoStageForceBits_[1024] = {};
+    bool hasTwoStageForce_ = false;
+    StageTable stage1_;
+    StageTable stage2_;
+    StageTable exStage_;
+
+    inline bool SegmentHasTwoStageForce(const char16_t* s, size_t n) const {
+        for (size_t k = 0; k < n; ++k) {
+            char16_t c = s[k];
+            if ((twoStageForceBits_[c >> 6] >> (c & 63)) & 1ULL) return true;
+        }
+        return false;
+    }
+
+    inline bool SegmentMayNeedTwoStage(const char16_t* s, size_t n) const {
+        bool seenFirst = false;
+        for (size_t k = 0; k < n; ++k) {
+            char16_t c = s[k];
+            if (seenFirst && ((twoStageSecondBits_[c >> 6] >> (c & 63)) & 1ULL)) {
+                return true;
+            }
+            if ((twoStageFirstBits_[c >> 6] >> (c & 63)) & 1ULL) {
+                seenFirst = true;
+            }
+        }
+        return false;
+    }
+
+    void ConvertSegmentSinglePass(const char16_t* seg, size_t segLen,
+                                  const TrieNode* exactNode,
+                                  std::vector<char16_t>& out) const {
+        out.clear();
+        if (exactNode && exactNode->HasValue() &&
+            !((exactNode->segFlags & DERIVED_KEY_BIT) &&
+              IsDerivedGuardBlocked(seg, segLen, 0, segLen))) {
+            out.insert(out.end(), exactNode->valuePtr, exactNode->valuePtr + exactNode->valueLen);
+            return;
+        }
+        const int32_t* fTbl = fastTable_.data();
+        TrieNode* const* roots = rootNodes_.data();
+        const uint64_t* m1 = compactMask1_.data();
+        const uint64_t* m2 = compactMask2_.data();
+        size_t sub = 0;
+        while (sub < segLen) {
+            char16_t ch = seg[sub];
+            int32_t e = fTbl[ch];
+            if (e >= 0 && e != FAST_COMPAT_FLAG) {
+                out.push_back(static_cast<char16_t>(e));
+                ++sub;
+                continue;
+            }
+            if ((e & FAST_TRIE_ONLY_BIT) != 0 && (e & FAST_FULL_COMPLEX_BIT) == 0) {
+                if (sub + 1 >= segLen) {
+                    out.push_back(static_cast<char16_t>(e));
+                    ++sub;
+                    break;
+                }
+                char16_t nc = seg[sub + 1];
+                int32_t mIdx = (e >> FAST_MASK_IDX_SHIFT) & FAST_MASK_IDX_MASK;
+                if ((m1[mIdx] & (1ULL << (nc & 63))) == 0 ||
+                    (m2[mIdx] & (1ULL << ((nc >> 6) & 63))) == 0) {
+                    out.push_back(static_cast<char16_t>(e));
+                    ++sub;
+                    continue;
+                }
+            }
+            TrieNode* fNode = roots[ch];
+            size_t mLen = 0;
+            const char16_t* mPtr = nullptr;
+            size_t mTLen = 0;
+            if (fNode) {
+                struct JCand { size_t len; const char16_t* ptr; size_t tlen; uint8_t flags; };
+                JCand jcands[16];
+                size_t jcandCount = 0;
+                if (fNode->HasValue()) {
+                    mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen;
+                    jcands[jcandCount++] = { 1, mPtr, mTLen, fNode->segFlags };
+                }
+                if (fNode->fastMask1 != 0 && sub + 1 < segLen) {
+                    TrieNode* cur = fNode;
+                    size_t scan = 1;
+                    while (sub + scan < segLen) {
+                        char16_t nc = seg[sub + scan];
+                        if ((cur->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                            (cur->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                        TrieNode* nxtN = cur->FindChild(nc);
+                        if (!nxtN) break;
+                        cur = nxtN;
+                        if (cur->HasValue()) {
+                            mLen = scan + 1; mPtr = cur->valuePtr; mTLen = cur->valueLen;
+                            if (jcandCount < 16) {
+                                jcands[jcandCount++] = { mLen, mPtr, mTLen, cur->segFlags };
+                            }
+                        }
+                        if (cur->fastMask1 == 0) break;
+                        ++scan;
+                    }
+                }
+                if (hasDerivedGuard_ && jcandCount > 0 &&
+                    (jcands[jcandCount - 1].flags & DERIVED_KEY_BIT) &&
+                    jcands[jcandCount - 1].len == mLen &&
+                    IsDerivedGuardBlocked(seg, segLen, sub, mLen)) {
+                    mPtr = nullptr; mLen = 0; mTLen = 0;
+                    for (size_t ci = jcandCount; ci-- > 0;) {
+                        const auto& c = jcands[ci];
+                        if ((c.flags & DERIVED_KEY_BIT) &&
+                            IsDerivedGuardBlocked(seg, segLen, sub, c.len)) continue;
+                        mLen = c.len; mPtr = c.ptr; mTLen = c.tlen;
+                        break;
+                    }
+                }
+            }
+            if (mPtr) {
+                out.insert(out.end(), mPtr, mPtr + mTLen);
+                sub += mLen;
+            } else {
+                out.push_back((e >= 0 && e != FAST_COMPAT_FLAG) ? static_cast<char16_t>(e) : ch);
+                ++sub;
+            }
+        }
+    }
+
+    void MarkTwoStageRiskJiebaWords() {
+        twoStageRiskWords = 0;
+        std::u16string wordBuf;
+        wordBuf.reserve(32);
+        std::vector<char16_t> spBuf;
+        spBuf.reserve(64);
+        ThreadWorkspace ws;
+        char16_t stackTwo[128];
+
+        std::function<void(TrieNode*)> dfs = [&](TrieNode* node) {
+            if (!node) return;
+            if (node->isJiebaWord && wordBuf.size() >= 2) {
+                const size_t wl = wordBuf.size();
+                if ((wl >= 3 && SegmentMayNeedTwoStage(wordBuf.data(), wl)) ||
+                    (hasTwoStageForce_ && SegmentHasTwoStageForce(wordBuf.data(), wl))) {
+                    const char16_t* twoPtr = nullptr;
+                    size_t twoLen = 0;
+                    ConvertSegmentTwoStage(wordBuf.data(), wl, stackTwo, 128, ws, twoPtr, twoLen);
+                    ConvertSegmentSinglePass(wordBuf.data(), wl, node, spBuf);
+                    if (twoLen != spBuf.size() ||
+                        (twoLen > 0 && std::memcmp(twoPtr, spBuf.data(), twoLen * sizeof(char16_t)) != 0)) {
+                        node->segFlags |= TWO_STAGE_RISK_BIT;
+                        ++twoStageRiskWords;
+                    }
+                }
+            }
+            if (node->mode == 1) {
+                wordBuf.push_back(node->singleKey);
+                dfs(node->singleNode);
+                wordBuf.pop_back();
+            } else if (node->mode == 2) {
+                for (uint32_t k = 0; k < node->count; ++k) {
+                    wordBuf.push_back(node->ptr[k].key);
+                    dfs(node->ptr[k].node);
+                    wordBuf.pop_back();
+                }
+            } else if (node->mode == 3) {
+                for (uint32_t k = 0; k < node->hashCap; ++k) {
+                    if (!node->ptr[k].node) continue;
+                    wordBuf.push_back(node->ptr[k].key);
+                    dfs(node->ptr[k].node);
+                    wordBuf.pop_back();
+                }
+            }
+        };
+
+        for (uint32_t c = 0; c < 65536; ++c) {
+            TrieNode* r = rootNodes_[c];
+            if (!r) continue;
+            wordBuf.clear();
+            wordBuf.push_back(static_cast<char16_t>(c));
+            dfs(r);
+        }
+    }
+
+    static void BuildStageTable(const std::unordered_map<std::u16string, std::u16string>& dict,
+                                StageTable& tbl) {
+        tbl.Clear();
+        tbl.arena.reset(new TrieArena());
+        tbl.roots.assign(65536, nullptr);
+        tbl.fastChar.resize(65536);
+        for (int32_t c = 0; c < 65536; ++c) tbl.fastChar[c] = c;
+
+        for (const auto& kv : dict) {
+            const std::u16string& k = kv.first;
+            const std::u16string& v = kv.second;
+            if (k.empty()) continue;
+            if (k.size() == 1) {
+                char16_t ch = k[0];
+                if (v.size() == 1) {
+                    tbl.fastChar[ch] = static_cast<int32_t>(v[0]);
+                } else {
+                    tbl.fastChar[ch] = -1;
+                    TrieNode* node = tbl.roots[ch];
+                    if (!node) {
+                        node = tbl.arena->AllocNode();
+                        tbl.roots[ch] = node;
+                    }
+                    node->valuePtr = tbl.arena->StoreString(v);
+                    node->valueLen = static_cast<uint32_t>(v.size());
+                }
+            } else {
+                char16_t fc = k[0];
+                tbl.multiStartBits[fc >> 6] |= (1ULL << (fc & 63));
+                tbl.hasAnyMulti = true;
+                TrieNode* node = tbl.roots[fc];
+                if (!node) {
+                    node = tbl.arena->AllocNode();
+                    tbl.roots[fc] = node;
+                }
+                for (size_t i = 1; i < k.size(); ++i) {
+                    node = tbl.arena->GetOrAddChild(node, k[i]);
+                }
+                node->valuePtr = tbl.arena->StoreString(v);
+                node->valueLen = static_cast<uint32_t>(v.size());
+            }
+        }
+        tbl.populated = true;
+    }
+
+    static void ApplyStageTable(const StageTable& tbl,
+                                const char16_t* in, size_t inLen,
+                                char16_t* stackOut, size_t stackCap,
+                                std::vector<char16_t>& heapOut,
+                                const char16_t*& outPtr, size_t& outLen) {
+        if (inLen == 0) {
+            outPtr = in;
+            outLen = 0;
+            return;
+        }
+        bool anyMulti = false;
+        if (tbl.hasAnyMulti) {
+            for (size_t i = 0; i < inLen; ++i) {
+                char16_t c = in[i];
+                if (((tbl.multiStartBits[c >> 6] >> (c & 63)) & 1ULL) != 0) {
+                    anyMulti = true;
+                    break;
+                }
+            }
+        }
+
+        bool useHeap = (inLen > stackCap);
+        size_t sLen = 0;
+        if (useHeap) {
+            heapOut.clear();
+            heapOut.reserve(inLen + 16);
+        }
+        auto emitChar = [&](char16_t ch) {
+            if (!useHeap) {
+                if (sLen < stackCap) { stackOut[sLen++] = ch; return; }
+                useHeap = true;
+                heapOut.assign(stackOut, stackOut + sLen);
+            }
+            heapOut.push_back(ch);
+        };
+        auto emitSpan = [&](const char16_t* p, size_t n) {
+            if (n == 0) return;
+            if (!useHeap) {
+                if (sLen + n <= stackCap) {
+                    std::memcpy(stackOut + sLen, p, n * sizeof(char16_t));
+                    sLen += n;
+                    return;
+                }
+                useHeap = true;
+                heapOut.assign(stackOut, stackOut + sLen);
+            }
+            heapOut.insert(heapOut.end(), p, p + n);
+        };
+
+        const int32_t* fChar = tbl.fastChar.data();
+        if (!anyMulti) {
+            const TrieNode* const* roots = tbl.roots.data();
+            for (size_t i = 0; i < inLen; ++i) {
+                char16_t ch = in[i];
+                int32_t e = fChar[ch];
+                if (e >= 0) {
+                    emitChar(static_cast<char16_t>(e));
+                } else {
+                    const TrieNode* rn = roots[ch];
+                    if (rn && rn->HasValue()) emitSpan(rn->valuePtr, rn->valueLen);
+                    else emitChar(ch);
+                }
+            }
+        } else {
+            const TrieNode* const* roots = tbl.roots.data();
+            size_t i = 0;
+            while (i < inLen) {
+                char16_t ch = in[i];
+                if (((tbl.multiStartBits[ch >> 6] >> (ch & 63)) & 1ULL) == 0) {
+                    int32_t e = fChar[ch];
+                    if (e >= 0) {
+                        emitChar(static_cast<char16_t>(e));
+                    } else {
+                        const TrieNode* rn = roots[ch];
+                        if (rn && rn->HasValue()) emitSpan(rn->valuePtr, rn->valueLen);
+                        else emitChar(ch);
+                    }
+                    ++i;
+                    continue;
+                }
+                const TrieNode* node = roots[ch];
+                size_t mLen = 0;
+                const char16_t* mPtr = nullptr;
+                size_t mTLen = 0;
+                if (node) {
+                    if (node->HasValue()) { mLen = 1; mPtr = node->valuePtr; mTLen = node->valueLen; }
+                    if (node->fastMask1 != 0 && i + 1 < inLen) {
+                        const TrieNode* curr = node;
+                        size_t j = i + 1;
+                        while (j < inLen && curr->fastMask1 != 0) {
+                            char16_t nc = in[j];
+                            if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                            const TrieNode* nxt = curr->FindChild(nc);
+                            if (!nxt) break;
+                            curr = nxt;
+                            if (curr->HasValue()) {
+                                mLen = j + 1 - i;
+                                mPtr = curr->valuePtr;
+                                mTLen = curr->valueLen;
+                            }
+                            ++j;
+                        }
+                    }
+                }
+                if (mPtr) {
+                    emitSpan(mPtr, mTLen);
+                    i += mLen;
+                } else {
+                    int32_t e = fChar[ch];
+                    if (e >= 0) emitChar(static_cast<char16_t>(e));
+                    else emitChar(ch);
+                    ++i;
+                }
+            }
+        }
+        if (useHeap) {
+            outPtr = heapOut.data();
+            outLen = heapOut.size();
+        } else {
+            outPtr = stackOut;
+            outLen = sLen;
+        }
+    }
+
     struct ThreadWorkspace {
         std::vector<char16_t> sb;
         std::vector<char16_t> fbSb;
         std::vector<char16_t> compatBuf;
+        std::vector<char16_t> tsMidBuf;
+        std::vector<char16_t> tsOutBuf;
+        std::vector<char16_t> tsGapBuf;
         std::vector<double> routeScore;
         std::vector<uint16_t> routeLen;
         std::vector<TrieNode*> routeNode;
@@ -1901,6 +2472,106 @@ private:
             }
         }
     };
+
+    void ConvertSegmentTwoStage(const char16_t* seg, size_t segLen,
+                                char16_t* stackOut, size_t stackCap,
+                                ThreadWorkspace& ws,
+                                const char16_t*& outPtr, size_t& outLen) const {
+        char16_t stackMid[128];
+        if (exStage_.populated) {
+            bool anyEx = false;
+            const int32_t* exFast = exStage_.fastChar.data();
+            for (size_t i = 0; i < segLen; ++i) {
+                char16_t c = seg[i];
+                if (exFast[c] != static_cast<int32_t>(c) ||
+                    (exStage_.hasAnyMulti && (((exStage_.multiStartBits[c >> 6] >> (c & 63)) & 1ULL) != 0))) {
+                    anyEx = true;
+                    break;
+                }
+            }
+            if (anyEx) {
+                ws.tsGapBuf.clear();
+                ws.tsGapBuf.reserve(segLen + 16);
+                const TrieNode* const* exRoots = exStage_.roots.data();
+                auto flushGap = [&](size_t gStart, size_t gEnd) {
+                    if (gEnd <= gStart) return;
+                    const char16_t* mp = nullptr;
+                    size_t ml = 0;
+                    ApplyStageTable(stage1_, seg + gStart, gEnd - gStart,
+                                    stackMid, 128, ws.tsMidBuf, mp, ml);
+                    const char16_t* op = nullptr;
+                    size_t ol = 0;
+                    ApplyStageTable(stage2_, mp, ml,
+                                    stackOut, stackCap, ws.tsOutBuf, op, ol);
+                    ws.tsGapBuf.insert(ws.tsGapBuf.end(), op, op + ol);
+                };
+                size_t i = 0, gapStart = 0;
+                while (i < segLen) {
+                    char16_t ch = seg[i];
+                    size_t mLen = 0;
+                    const char16_t* mPtr = nullptr;
+                    size_t mTLen = 0;
+                    char16_t singleVal = 0;
+                    bool hasSingle = false;
+                    if (exStage_.hasAnyMulti && (((exStage_.multiStartBits[ch >> 6] >> (ch & 63)) & 1ULL) != 0)) {
+                        const TrieNode* node = exRoots[ch];
+                        if (node) {
+                            if (node->HasValue()) { mLen = 1; mPtr = node->valuePtr; mTLen = node->valueLen; }
+                            if (node->fastMask1 != 0 && i + 1 < segLen) {
+                                const TrieNode* curr = node;
+                                size_t j = i + 1;
+                                while (j < segLen && curr->fastMask1 != 0) {
+                                    char16_t nc = seg[j];
+                                    if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                        (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                                    const TrieNode* nxt = curr->FindChild(nc);
+                                    if (!nxt) break;
+                                    curr = nxt;
+                                    if (curr->HasValue()) {
+                                        mLen = j + 1 - i;
+                                        mPtr = curr->valuePtr;
+                                        mTLen = curr->valueLen;
+                                    }
+                                    ++j;
+                                }
+                            }
+                        }
+                    }
+                    if (!mPtr) {
+                        int32_t e = exFast[ch];
+                        if (e >= 0 && e != static_cast<int32_t>(ch)) {
+                            singleVal = static_cast<char16_t>(e);
+                            hasSingle = true;
+                        } else if (e < 0) {
+                            const TrieNode* rn = exRoots[ch];
+                            if (rn && rn->HasValue()) { mLen = 1; mPtr = rn->valuePtr; mTLen = rn->valueLen; }
+                        }
+                    }
+                    if (mPtr) {
+                        flushGap(gapStart, i);
+                        ws.tsGapBuf.insert(ws.tsGapBuf.end(), mPtr, mPtr + mTLen);
+                        i += mLen;
+                        gapStart = i;
+                    } else if (hasSingle) {
+                        flushGap(gapStart, i);
+                        ws.tsGapBuf.push_back(singleVal);
+                        ++i;
+                        gapStart = i;
+                    } else {
+                        ++i;
+                    }
+                }
+                flushGap(gapStart, segLen);
+                outPtr = ws.tsGapBuf.data();
+                outLen = ws.tsGapBuf.size();
+                return;
+            }
+        }
+        const char16_t* midPtr = nullptr;
+        size_t midLen = 0;
+        ApplyStageTable(stage1_, seg, segLen, stackMid, 128, ws.tsMidBuf, midPtr, midLen);
+        ApplyStageTable(stage2_, midPtr, midLen, stackOut, stackCap, ws.tsOutBuf, outPtr, outLen);
+    }
 
     // ------------------- Dictionary Parsing -------------------
     void ParseCompatOverride(const std::u16string& data) {
@@ -2896,15 +3567,17 @@ private:
                     if (IsHmmUnit(subIn, subLen, ptr, wL, routeNode[ptr])) {
                         size_t endPtr = nxt;
                         bool hasAstral = (wL == 2);
+                        size_t runeCount = 1;
                         while (endPtr < subLen && (endPtr - ptr) < kMaxViterbiRun) {
                             size_t w2 = routeLen[endPtr];
                             if (w2 == 0) w2 = 1;
                             if (IsHmmUnit(subIn, subLen, endPtr, w2, routeNode[endPtr])) {
                                 if (w2 == 2) hasAstral = true;
                                 endPtr += w2;
+                                ++runeCount;
                             } else break;
                         }
-                        if (endPtr - ptr > 1) {
+                        if (runeCount > 1) {
                             RunViterbi(hmm_.get(), ws, subIn, ptr, endPtr - ptr, hasAstral);
                         }
                         ptr = endPtr;
@@ -2967,8 +3640,45 @@ private:
                     continue;
                 }
 
-                // Multi-char segment (or indivisible UTF-16 surrogate pair): check exact OpenCC match first
+                // Multi-char segment (or indivisible UTF-16 surrogate pair):
+                // When alignOfficial is ON in s2twp_jieba / tw2sp_jieba, run the
+                // exact two-stage pipeline so stage-2 regional phrases match
+                // across stage-1 shield boundaries (e.g. 卜算子 -> 卜運算子).
+                // Dictionary words are pre-verified during Build() with TWO_STAGE_RISK_BIT (O(1)).
                 TrieNode* cached = routeNode[i];
+                if (twoStageJiebaEnabled_ &&
+                    (cached ? ((cached->segFlags & TWO_STAGE_RISK_BIT) != 0)
+                            : ((wLen >= 3 && SegmentMayNeedTwoStage(subIn + i, wLen)) ||
+                               (hasTwoStageForce_ && SegmentHasTwoStageForce(subIn + i, wLen))))) {
+                    char16_t stackOut[128];
+                    const char16_t* outPtr = nullptr;
+                    size_t outLen = 0;
+                    ConvertSegmentTwoStage(subIn + i, wLen, stackOut, 128, ws, outPtr, outLen);
+                    if (outLen != wLen) {
+                        ++localReplaceCount;
+                    } else if (cached && cached->HasValue()) {
+                        if (std::memcmp(outPtr, subIn + i, wLen * sizeof(char16_t)) != 0) {
+                            ++localReplaceCount;
+                        }
+                    } else {
+                        for (size_t k = 0; k < wLen; ++k) {
+                            if (outPtr[k] != subIn[i + k]) ++localReplaceCount;
+                        }
+                    }
+                    if (useOverflow) {
+                        appendSb(outPtr, outLen);
+                    } else if (outLen == wLen) {
+                        std::memcpy(chunkOut + gOut, outPtr, outLen * sizeof(char16_t));
+                    } else {
+                        useOverflow = true;
+                        if (gOut > 0) appendSb(chunkOut, gOut);
+                        appendSb(outPtr, outLen);
+                    }
+                    i += wLen;
+                    continue;
+                }
+
+                // Multi-char segment (or indivisible UTF-16 surrogate pair): check exact OpenCC match first
                 if (cached && cached->HasValue() &&
                     (cached->segFlags & DERIVED_KEY_BIT) &&
                     IsDerivedGuardBlocked(subIn, subLen, i, wLen)) {
