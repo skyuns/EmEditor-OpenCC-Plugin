@@ -1,15 +1,17 @@
 ### 關鍵里程碑總覽
-| 項目 | v0.0.8.0 現況（2026/12/26） |
+| 項目 | v0.0.8.1 現況（2026/12/26） |
 | :--- | :--- |
 | **雙 DLL 架構** | `OpenCC_T2S.dll`、`OpenCC_S2T.dll`（共用原始碼、明文 UTF-8 內嵌基準詞庫與巨集規則） |
-| **官方詞庫基準** | BYVoid/OpenCC commit `553a897`（2026-12-24） |
-| **巨集邏輯基準** | EmEditor-OpenCC-Macro `v0.46.2`（commit `13bff2d`，2026-12-26） |
+| **官方詞庫基準** | BYVoid/OpenCC commit `342cfd2`（2026-12-26） |
+| **巨集邏輯基準** | EmEditor-OpenCC-Macro `v0.46.3`（commit `03f2245`，2026-12-26） |
 | **修飾鍵功能** | **點擊** TW2S/S2TW｜**Ctrl** 結巴分詞｜**Alt** 純 T2S/S2T（優先）｜**Shift** 地域用詞（TW2SP/S2TWP）｜**開啟 Caps Lock** 顯示結巴分詞（需勾選，搭配 Ctrl + 點擊） |
 | **執行緒策略** | 預設 `自動（核心 - 2）`，可於屬性視窗切換為 `全核心` |
 | **轉換模式** | 三選一單選圓鈕：**對齊 OpenCC**（預設）／**外掛標準**／**巨集邏輯**（兩個 DLL 各自保存） |
 | **自動建置** | GitHub Actions 手動觸發（`workflow_dispatch`，Antigravity／Muse 代理發布執行） |
 
 ### 版本演進摘要
+* **v0.0.8.1（2026/12/26｜效能優化與同步 OpenCC 342cfd2）**：結巴多字詞無精準詞條時預快取 fallback 轉換結果與取代次數；新增 2／3 字 BMP 段落純暫存器 HMM 快速路徑；`TrieNode` 緊縮至 64 bytes（單一 cache line）；三模式輸出與取代次數 100% 不變。同步官方 `BYVoid/OpenCC` 詞庫至 `342cfd2`（`STPhrases`／`TWPhrases`／`TWPhrasesRev`）與巨集 `v0.46.3`（移除 `Macro_T2S_BlockE.txt` 冗餘 `這么 → 這么` 並清除 B/E 區檔頭不適用註解）。
+
 * **v0.0.8.0（2026/12/26｜新增三選一轉換模式與巨集邏輯）**：屬性視窗改為三選一單選圓鈕（對齊 OpenCC／外掛標準／巨集邏輯）。「巨集邏輯」模式基於外掛標準，內嵌巨集版 `v0.46.2` 三套語義邏輯（`ContextLogic`、`PhraseLogic`、`VisionLogic`）、結巴評分權重、HMM 50 字上限與區塊 B/E 覆寫詞庫；選取時自動勾選並鎖定客製詞庫（切回前兩模式恢復原設定）。
 
 * **v0.0.7.1（2026/12/25｜結巴地域兩段對齊、執行緒例外傳遞與防呆）**：對齊開啟時 `s2twp_jieba` / `tw2sp_jieba` 多字詞段改採兩段式轉換（修正卜算子等五例與同型重疊，並以精確旗標避免無風險詞段降速）；`ParallelFor` / `ParallelWorkers` 捕捉子執行緒例外並傳回主執行緒；`LoadBoolPref` 嚴格檢查型別與數值，大檔轉換核對實際讀取字元數；修正結巴分詞顯示段數多算 `/` 與單一罕字多跑 Viterbi。

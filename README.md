@@ -1,6 +1,6 @@
 # EmEditor-OpenCC-Plugin
 
-極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.8.0**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 官方詞庫與標準 `cppjieba` 結巴分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
+極簡、高速、原生 64 位元的 EmEditor 繁簡轉換外掛（**v0.0.8.1**），基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC) 官方詞庫與標準 `cppjieba` 結巴分詞演算法，並使用 EmEditor Plug-in SDK v26.5.0。
 
 ## 核心特色
 - **雙 DLL 免巨集**：僅需 `OpenCC_T2S.dll`（繁轉簡）與 `OpenCC_S2T.dll`（簡轉繁），無需安裝任何 `.jsee` 巨集或額外執行環境。
@@ -77,7 +77,7 @@
 
 > ² 官方 `test/CommandLineConvertTest.cpp`（約第 375 行）執行 `testcases.json` 時明確加上 `--include-tofu-risk-dictionaries`，故測試工具對 `t2s` 使用 `charactersExt=true`；外掛預設仍維持 `charactersExt=false`（與官方 CLI 預設一致）。另 `jieba_comparison_testcases.json` 內非結巴 `tw2sp` 的舊預期 `Issue767`（`慰借着`）官方 CI 並未執行，實際上與 `opencc.js.org` 相同皆已正確輸出 `慰藉着`。
 >
-> ³ **結巴模式與官方的差異**：官方 `opencc.exe`（內建 `cppjieba`）將 `；`、`「`、`」` 等中文標點一併送入 HMM Viterbi，因浮點下溢（`MIN_DOUBLE = -3.14e100`）導致標點前後的分詞結果改變（例如 `「即時」` → `「即时」`），已向官方回報（[#1560](https://github.com/BYVoid/OpenCC/issues/1560)）。本外掛「對齊 OpenCC 行為」預設開啟，會複製此行為與官方結果一致；關閉該開關後僅對漢字區間（`0x4E00~0x9FFF`）執行 HMM，不受標點影響。
+> ³ **結巴模式與官方的差異**：官方 `opencc.exe`（內建 `cppjieba`）將 `；`、`「`、`」` 等中文標點一併送入 HMM Viterbi，因浮點下溢（`MIN_DOUBLE = -3.14e100`）導致標點前後的分詞結果改變（例如 `「即時」` → `「即时」`），已向官方回報（[#1560](https://github.com/BYVoid/OpenCC/issues/1560)）。本外掛預設選取「對齊 OpenCC」，會複製此行為與官方結果一致；切換至「外掛標準」或「巨集邏輯」後僅對漢字區間（`0x4E00~0x9FFF`）執行 HMM，不受標點影響。
 
 ## 部署目錄結構（`dictionary/` 全部選配）
 將兩個 DLL 放進 EmEditor 的 `PlugIns\` 目錄，並於「外掛程式 → 自訂外掛程式」掛載即可使用；若有覆寫官方詞庫、客製詞條或使用結巴分詞的需求，再於同層建立 `dictionary\` 子資料夾：

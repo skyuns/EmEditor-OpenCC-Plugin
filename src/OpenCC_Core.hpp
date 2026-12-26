@@ -521,30 +521,40 @@ struct ChildEntry {
     TrieNode* node = nullptr;
 };
 
+struct ResolvedEntry {
+    const char16_t* ptr = nullptr;
+    uint32_t len = 0;
+    uint32_t replCount = 0;
+};
+
 struct TrieNode {
-    const char16_t* valuePtr = nullptr;
-    uint32_t valueLen = 0;
-    uint32_t hashCap = 0;
-    uint64_t fastMask1 = 0;
-    uint64_t fastMask2 = 0;
-    double logFreq = -18.0;
-    double macroJiebaScore = -18.0;
-    bool isJiebaWord = false;
-    uint16_t segFlags = 0; // 0x01..0x40 OpenCC flags, 0x0100..0x0800 Macro Logic flags
+    const char16_t* valuePtr = nullptr;    // 8 (off 0)
+    uint64_t fastMask1 = 0;                // 8 (off 8)
+    uint64_t fastMask2 = 0;                // 8 (off 16)
+    double logFreq = -18.0;                // 8 (off 24)
+    double macroJiebaScore = -18.0;        // 8 (off 32)
+    union {
+        TrieNode* singleNode;
+        ChildEntry* ptr;
+    };                                     // 8 (off 40)
+    uint32_t count = 0;                    // 4 (off 48)
+    uint32_t resolvedIdx = 0;              // 4 (off 52)
+    uint16_t valueLen = 0;                 // 2 (off 56)
+    uint16_t segFlags = 0;                 // 2 (off 58)
+    char16_t singleKey = 0;                // 2 (off 60)
+    uint8_t mode = 0;                      // 1 (off 62)
+    uint8_t hashLog2 : 5;                  // 1 (off 63)
+    uint8_t isJiebaWord : 1;
+    uint8_t _padBits : 2;
 
-    // Inline compact child storage: 0 -> 1 -> 4 -> open-addressed hash table
-    uint8_t mode = 0; // 0=empty, 1=single, 2=small4, 3=hash
-    uint32_t count = 0; // uint32_t prevents wraparound at 256 children on large Jieba dicts
-    char16_t singleKey = 0;
-    TrieNode* singleNode = nullptr;
-    ChildEntry* ptr = nullptr;
-
+    TrieNode() : singleNode(nullptr), hashLog2(0), isJiebaWord(0), _padBits(0) {}
+    inline uint32_t HashCap() const { return hashLog2 ? (1u << hashLog2) : 0u; }
     inline bool HasValue() const { return valuePtr != nullptr; }
     inline bool HasChildren() const { return mode != 0; }
 
     inline TrieNode* FindChild(char16_t key) const {
         if (mode == 3) {
-            uint32_t mask = hashCap - 1;
+            uint32_t mask = (1u << hashLog2) - 1u;
             const ChildEntry* tbl = ptr;
             uint32_t slot = (static_cast<uint32_t>(key) ^ (static_cast<uint32_t>(key) >> 7)) & mask;
             while (true) {
@@ -571,6 +581,7 @@ struct TrieNode {
         fastMask2 |= (1ULL << ((ch >> 6) & 63));
     }
 };
+static_assert(sizeof(TrieNode) == 64, "TrieNode must fit in exactly one 64-byte cache line");
 
 class TrieArena {
 public:
@@ -630,25 +641,26 @@ public:
     TrieNode* GetOrAddChild(TrieNode* parent, char16_t key) {
         parent->UpdateMask(key);
         if (parent->mode == 3) {
-            uint32_t mask = parent->hashCap - 1;
+            uint32_t cap = parent->HashCap();
+            uint32_t mask = cap - 1u;
             ChildEntry* tbl = parent->ptr;
             uint32_t slot = (static_cast<uint32_t>(key) ^ (static_cast<uint32_t>(key) >> 7)) & mask;
             while (true) {
                 TrieNode* n = tbl[slot].node;
                 if (!n) {
-                    if (parent->hashCap < 131072u &&
+                    if (cap < 131072u &&
                         static_cast<uint64_t>(parent->count + 1u) * 4ULL >=
-                            static_cast<uint64_t>(parent->hashCap) * 3ULL) {
-                        uint32_t newCap = parent->hashCap * 2u;
+                            static_cast<uint64_t>(cap) * 3ULL) {
+                        uint32_t newCap = cap * 2u;
                         ChildEntry* newTbl = AllocEntries(newCap);
                         uint32_t newMask = newCap - 1u;
-                        for (uint32_t i = 0; i < parent->hashCap; ++i) {
+                        for (uint32_t i = 0; i < cap; ++i) {
                             if (tbl[i].node) InsertHash(newTbl, newMask, tbl[i].key, tbl[i].node);
                         }
                         TrieNode* created = AllocNode();
                         InsertHash(newTbl, newMask, key, created);
                         parent->ptr = newTbl;
-                        parent->hashCap = newCap;
+                        parent->hashLog2 = static_cast<uint8_t>(parent->hashLog2 + 1);
                         parent->count++;
                         return created;
                     }
@@ -702,7 +714,7 @@ public:
         TrieNode* created = AllocNode();
         InsertHash(tbl, mask, key, created);
         parent->mode = 3;
-        parent->hashCap = cap;
+        parent->hashLog2 = 3; // cap == 8
         parent->count = 5;
         parent->ptr = tbl;
         return created;
@@ -1740,6 +1752,7 @@ public:
         // 5. Build main OpenCC Trie
         mainArena_.reset(new TrieArena());
         rootNodes_.assign(65536, nullptr);
+        resolvedTable_.clear();
         asciiSkipMask_[0] = asciiSkipMask_[1] = 0;
         jiebaMultiAsciiMask_[0] = jiebaMultiAsciiMask_[1] = 0;
         hasCrossCheck_ = false;
@@ -2382,6 +2395,7 @@ private:
     EngineConfig cfg_;
     std::unique_ptr<TrieArena> mainArena_;
     std::vector<TrieNode*> rootNodes_;
+    std::vector<ResolvedEntry> resolvedTable_;
 
     std::vector<uint32_t> compatBmp_;
     std::vector<uint32_t> compatP2_;
@@ -2415,6 +2429,8 @@ private:
     static constexpr uint16_t VISION_VOCAB_BIT     = 0x0200;
     static constexpr uint16_t CTX_ANCHOR_BIT       = 0x0400;
     static constexpr uint16_t MACRO_VALID_WORD_BIT = 0x0800;
+static constexpr uint16_t JIEBA_RES_READY_BIT  = 0x1000;
+static constexpr uint16_t JIEBA_RES_CHANGED_BIT = 0x2000;
 
     // Macro Logic (Mode 2) runtime state
     bool macroCtxEnabled_ = false;
@@ -2816,7 +2832,7 @@ private:
         node->macroJiebaScore = wf + dictBonus + freqBonus + extra;
 
         if (node->mode == 3) {
-            for (uint32_t i = 0; i < node->hashCap; ++i) {
+            for (uint32_t i = 0; i < node->HashCap(); ++i) {
                 if (node->ptr[i].node) PrepareMacroNodeScoreRec(node->ptr[i].node, wordLen + 1, 0.0);
             }
         } else if (node->mode == 1) {
@@ -3239,7 +3255,7 @@ private:
                     wordBuf.pop_back();
                 }
             } else if (node->mode == 3) {
-                for (uint32_t k = 0; k < node->hashCap; ++k) {
+                for (uint32_t k = 0; k < node->HashCap(); ++k) {
                     if (!node->ptr[k].node) continue;
                     wordBuf.push_back(node->ptr[k].key);
                     dfs(node->ptr[k].node);
@@ -3281,7 +3297,7 @@ private:
                         tbl.roots[ch] = node;
                     }
                     node->valuePtr = tbl.arena->StoreString(v);
-                    node->valueLen = static_cast<uint32_t>(v.size());
+                    node->valueLen = static_cast<uint16_t>(std::min<size_t>(v.size(), 65535u));
                 }
             } else {
                 char16_t fc = k[0];
@@ -3296,7 +3312,7 @@ private:
                     node = tbl.arena->GetOrAddChild(node, k[i]);
                 }
                 node->valuePtr = tbl.arena->StoreString(v);
-                node->valueLen = static_cast<uint32_t>(v.size());
+                node->valueLen = static_cast<uint16_t>(std::min<size_t>(v.size(), 65535u));
             }
         }
         tbl.populated = true;
@@ -3693,7 +3709,7 @@ private:
             node = mainArena_->GetOrAddChild(node, key[i]);
         }
         node->valuePtr = mainArena_->StoreString(val);
-        node->valueLen = static_cast<uint32_t>(val.size());
+        node->valueLen = static_cast<uint16_t>(std::min<size_t>(val.size(), 65535u));
     }
 
     void BuildFlatTables() {
@@ -3863,6 +3879,121 @@ private:
         }
 
         hmm_ = ParseHmmModel(rawHmm);
+        if (!cfg_.macroLogic) {
+            PrecomputeJiebaFallbacks(rawPtr, baseWords);
+        }
+    }
+
+    template <typename WordSpanVec>
+    void PrecomputeJiebaFallbacks(const char16_t* rawPtr, const WordSpanVec& baseWords) {
+        const int32_t* fTbl = fastTable_.data();
+        const uint64_t* m1 = compactMask1_.data();
+        const uint64_t* m2 = compactMask2_.data();
+        TrieNode* const* roots = rootNodes_.data();
+        const bool checkSeg = hasCrossCheck_ || hasDerivedGuard_;
+        std::u16string buf;
+        buf.reserve(32);
+
+        for (const auto& bw : baseWords) {
+            if (bw.len < 2) continue;
+            const char16_t* w = rawPtr + bw.off;
+            TrieNode* node = roots[w[0]];
+            for (size_t k = 1; k < bw.len && node; ++k) {
+                node = node->FindChild(w[k]);
+            }
+            if (!node || !node->isJiebaWord || node->HasValue()) continue;
+            if (node->segFlags & (DERIVED_KEY_BIT | TWO_STAGE_RISK_BIT | JIEBA_RES_READY_BIT)) continue;
+            if (twoStageJiebaEnabled_ &&
+                ((bw.len >= 3 && SegmentMayNeedTwoStage(w, bw.len)) ||
+                 (hasTwoStageForce_ && SegmentHasTwoStageForce(w, bw.len)))) continue;
+
+            // Check if any internal FMM candidate requires runtime cross-check/derived-guard
+            buf.clear();
+            uint32_t replCount = 0;
+            bool unsafe = false;
+            size_t sub = 0;
+            while (sub < bw.len) {
+                char16_t ch = w[sub];
+                int32_t e = fTbl[ch];
+                if (e >= 0 && e != FAST_COMPAT_FLAG) {
+                    char16_t outCh = static_cast<char16_t>(e);
+                    replCount += static_cast<uint32_t>((e >> 16) & 1);
+                    buf.push_back(outCh);
+                    ++sub;
+                    continue;
+                }
+                if ((e & FAST_TRIE_ONLY_BIT) != 0 && (e & FAST_FULL_COMPLEX_BIT) == 0) {
+                    if (sub + 1 >= bw.len) {
+                        char16_t outCh = static_cast<char16_t>(e);
+                        replCount += static_cast<uint32_t>((e >> 16) & 1);
+                        buf.push_back(outCh);
+                        ++sub;
+                        break;
+                    }
+                    char16_t nc = w[sub + 1];
+                    int32_t mIdx = (e >> FAST_MASK_IDX_SHIFT) & FAST_MASK_IDX_MASK;
+                    if ((m1[mIdx] & (1ULL << (nc & 63))) == 0 ||
+                        (m2[mIdx] & (1ULL << ((nc >> 6) & 63))) == 0) {
+                        char16_t outCh = static_cast<char16_t>(e);
+                        replCount += static_cast<uint32_t>((e >> 16) & 1);
+                        buf.push_back(outCh);
+                        ++sub;
+                        continue;
+                    }
+                }
+                TrieNode* fNode = roots[ch];
+                size_t mLen = 0;
+                const char16_t* mPtr = nullptr;
+                size_t mTLen = 0;
+                uint16_t mFlags = 0;
+                if (fNode) {
+                    if (fNode->HasValue()) {
+                        mLen = 1; mPtr = fNode->valuePtr; mTLen = fNode->valueLen; mFlags = fNode->segFlags;
+                    }
+                    if (fNode->fastMask1 != 0 && sub + 1 < bw.len) {
+                        TrieNode* curr = fNode;
+                        for (size_t j = sub + 1; j < bw.len; ++j) {
+                            char16_t nc = w[j];
+                            if ((curr->fastMask1 & (1ULL << (nc & 63))) == 0 ||
+                                (curr->fastMask2 & (1ULL << ((nc >> 6) & 63))) == 0) break;
+                            TrieNode* nxt = curr->FindChild(nc);
+                            if (!nxt) break;
+                            curr = nxt;
+                            if (curr->HasValue()) {
+                                mLen = (j - sub) + 1;
+                                mPtr = curr->valuePtr;
+                                mTLen = curr->valueLen;
+                                mFlags = curr->segFlags;
+                            }
+                            if (curr->fastMask1 == 0) break;
+                        }
+                    }
+                }
+                if (checkSeg && mPtr && (mFlags & (CROSS_CHECK_BIT | DERIVED_KEY_BIT))) {
+                    unsafe = true;
+                    break;
+                }
+                if (mPtr) {
+                    if (mTLen != mLen || std::memcmp(mPtr, w + sub, mLen * sizeof(char16_t)) != 0) ++replCount;
+                    buf.append(mPtr, mTLen);
+                    sub += mLen;
+                } else {
+                    buf.push_back(ch);
+                    ++sub;
+                }
+            }
+            if (!unsafe) {
+                if (replCount > 0) {
+                    if (resolvedTable_.empty()) resolvedTable_.emplace_back(); // sentinel index 0
+                    node->resolvedIdx = static_cast<uint32_t>(resolvedTable_.size());
+                    resolvedTable_.push_back({ mainArena_->StoreString(buf), static_cast<uint32_t>(buf.size()), replCount });
+                    node->segFlags |= (JIEBA_RES_READY_BIT | JIEBA_RES_CHANGED_BIT);
+                } else {
+                    node->resolvedIdx = 0;
+                    node->segFlags |= JIEBA_RES_READY_BIT;
+                }
+            }
+        }
     }
 
     void AddJiebaWord(const char16_t* data, size_t wLen, double logFreq) {
@@ -4369,11 +4500,133 @@ private:
         return hi >= 0xD800 && hi <= 0xDBFF && lo >= 0xDC00 && lo <= 0xDFFF;
     }
 
-    void RunViterbi(const HmmModel* hmm, ThreadWorkspace& ws,
-                    const char16_t* localInput, size_t startPtr, size_t obsLen,
-                    bool hasAstral = false) const {
-        if (hasAstral) RunViterbiImpl<true>(hmm, ws, localInput, startPtr, obsLen);
-        else RunViterbiImpl<false>(hmm, ws, localInput, startPtr, obsLen);
+    inline void RunViterbi(const HmmModel* hmm, ThreadWorkspace& ws,
+                           const char16_t* localInput, size_t startPtr, size_t obsLen,
+                           bool hasAstral = false) const {
+        if (!hasAstral) {
+            if (obsLen == 2) {
+                RunViterbi2(hmm, ws, localInput, startPtr);
+                return;
+            }
+            if (obsLen == 3) {
+                RunViterbi3(hmm, ws, localInput, startPtr);
+                return;
+            }
+            RunViterbiImpl<false>(hmm, ws, localInput, startPtr, obsLen);
+        } else {
+            RunViterbiImpl<true>(hmm, ws, localInput, startPtr, obsLen);
+        }
+    }
+
+    // Pure-register HMM Viterbi fast path for 2-rune BMP runs (zero ws.bp/sp/obs traffic!)
+    inline void RunViterbi2(const HmmModel* hmm, ThreadWorkspace& ws,
+                            const char16_t* localInput, size_t startPtr) const {
+        const char16_t c0 = localInput[startPtr];
+        const char16_t c1 = localInput[startPtr + 1];
+        const double* tr = hmm->transP;
+        const double p0 = hmm->startP[0] + hmm->emitP[0][c0];
+        const double p1 = hmm->startP[1] + hmm->emitP[1][c0];
+        const double p2 = hmm->startP[2] + hmm->emitP[2][c0];
+        const double p3 = hmm->startP[3] + hmm->emitP[3][c0];
+
+        const double initBest = cfg_.alignOfficial ? -3.14e100 : -1e200;
+        const int initPrev = cfg_.alignOfficial ? 2 : 0;
+
+        // End state E(2)
+        double em2 = hmm->emitP[2][c1];
+        double b2 = initBest; int bp2 = initPrev;
+        { double v = p0 + tr[0*4+2] + em2; if (v > b2) { b2 = v; bp2 = 0; } }
+        { double v = p1 + tr[1*4+2] + em2; if (v > b2) { b2 = v; bp2 = 1; } }
+        { double v = p2 + tr[2*4+2] + em2; if (v > b2) { b2 = v; bp2 = 2; } }
+        { double v = p3 + tr[3*4+2] + em2; if (v > b2) { b2 = v; bp2 = 3; } }
+
+        // End state S(3)
+        double em3 = hmm->emitP[3][c1];
+        double b3 = initBest; int bp3 = initPrev;
+        { double v = p0 + tr[0*4+3] + em3; if (v > b3) { b3 = v; bp3 = 0; } }
+        { double v = p1 + tr[1*4+3] + em3; if (v > b3) { b3 = v; bp3 = 1; } }
+        { double v = p2 + tr[2*4+3] + em3; if (v > b3) { b3 = v; bp3 = 2; } }
+        { double v = p3 + tr[3*4+3] + em3; if (v > b3) { b3 = v; bp3 = 3; } }
+
+        const int endState = cfg_.alignOfficial ? ((b3 > b2) ? 3 : 2) : ((b2 >= b3) ? 2 : 3);
+        const int s0 = (endState == 2) ? bp2 : bp3;
+        if (s0 == 0) {
+            ws.routeLen[startPtr] = 2;
+            ws.routeNode[startPtr] = nullptr;
+        } else {
+            ws.routeLen[startPtr] = 1;
+            ws.routeNode[startPtr] = nullptr;
+            ws.routeLen[startPtr + 1] = 1;
+            ws.routeNode[startPtr + 1] = nullptr;
+        }
+    }
+
+    // Pure-register HMM Viterbi fast path for 3-rune BMP runs (zero ws.bp/sp/obs traffic!)
+    inline void RunViterbi3(const HmmModel* hmm, ThreadWorkspace& ws,
+                            const char16_t* localInput, size_t startPtr) const {
+        const char16_t c0 = localInput[startPtr];
+        const char16_t c1 = localInput[startPtr + 1];
+        const char16_t c2 = localInput[startPtr + 2];
+        const double* tr = hmm->transP;
+        const double initBest = cfg_.alignOfficial ? -3.14e100 : -1e200;
+        const int initPrev = cfg_.alignOfficial ? 2 : 0;
+
+        double p0 = hmm->startP[0] + hmm->emitP[0][c0];
+        double p1 = hmm->startP[1] + hmm->emitP[1][c0];
+        double p2 = hmm->startP[2] + hmm->emitP[2][c0];
+        double p3 = hmm->startP[3] + hmm->emitP[3][c0];
+
+        double q[4];
+        int bp1[4];
+        for (int y = 0; y < 4; ++y) {
+            double em = hmm->emitP[y][c1];
+            double best = initBest; int bprev = initPrev;
+            double v0 = p0 + tr[0*4+y] + em; if (v0 > best) { best = v0; bprev = 0; }
+            double v1 = p1 + tr[1*4+y] + em; if (v1 > best) { best = v1; bprev = 1; }
+            double v2 = p2 + tr[2*4+y] + em; if (v2 > best) { best = v2; bprev = 2; }
+            double v3 = p3 + tr[3*4+y] + em; if (v3 > best) { best = v3; bprev = 3; }
+            q[y] = best;
+            bp1[y] = bprev;
+        }
+
+        double b2 = initBest; int bp2_2 = initPrev;
+        {
+            double em = hmm->emitP[2][c2];
+            double v0 = q[0] + tr[0*4+2] + em; if (v0 > b2) { b2 = v0; bp2_2 = 0; }
+            double v1 = q[1] + tr[1*4+2] + em; if (v1 > b2) { b2 = v1; bp2_2 = 1; }
+            double v2 = q[2] + tr[2*4+2] + em; if (v2 > b2) { b2 = v2; bp2_2 = 2; }
+            double v3 = q[3] + tr[3*4+2] + em; if (v3 > b2) { b2 = v3; bp2_2 = 3; }
+        }
+        double b3 = initBest; int bp2_3 = initPrev;
+        {
+            double em = hmm->emitP[3][c2];
+            double v0 = q[0] + tr[0*4+3] + em; if (v0 > b3) { b3 = v0; bp2_3 = 0; }
+            double v1 = q[1] + tr[1*4+3] + em; if (v1 > b3) { b3 = v1; bp2_3 = 1; }
+            double v2 = q[2] + tr[2*4+3] + em; if (v2 > b3) { b3 = v2; bp2_3 = 2; }
+            double v3 = q[3] + tr[3*4+3] + em; if (v3 > b3) { b3 = v3; bp2_3 = 3; }
+        }
+
+        const int s2 = cfg_.alignOfficial ? ((b3 > b2) ? 3 : 2) : ((b2 >= b3) ? 2 : 3);
+        const int s1 = (s2 == 2) ? bp2_2 : bp2_3;
+        const int s0 = bp1[s1];
+
+        uint16_t* routeLen = ws.routeLen.data();
+        TrieNode** routeNode = ws.routeNode.data();
+        int sp[3] = { s0, s1, s2 };
+        size_t i = 0;
+        while (i < 3) {
+            size_t endObs;
+            if (sp[i] == 0) {
+                size_t j = i + 1;
+                while (j < 3 && sp[j] != 2) ++j;
+                endObs = (j < 3) ? (j + 1) : 3;
+            } else {
+                endObs = i + 1;
+            }
+            routeLen[startPtr + i] = static_cast<uint16_t>(endObs - i);
+            routeNode[startPtr + i] = nullptr;
+            i = endObs;
+        }
     }
 
     template <bool HasAstral>
@@ -4894,6 +5147,28 @@ private:
                         useOverflow = true;
                         if (gOut > 0) appendSb(chunkOut, gOut);
                         appendSb(cached->valuePtr, cached->valueLen);
+                    }
+                    i += wLen;
+                    continue;
+                }
+
+                // Exp 1: O(1) precomputed fallback for multi-char Jieba words with no exact OpenCC phrase
+                if (cached && (cached->segFlags & JIEBA_RES_READY_BIT)) {
+                    if (cached->segFlags & JIEBA_RES_CHANGED_BIT) {
+                        const ResolvedEntry& re = resolvedTable_[cached->resolvedIdx];
+                        localReplaceCount += re.replCount;
+                        if (useOverflow) {
+                            appendSb(re.ptr, re.len);
+                        } else if (re.len == wLen) {
+                            std::memcpy(chunkOut + gOut, re.ptr, wLen * sizeof(char16_t));
+                        } else {
+                            useOverflow = true;
+                            if (gOut > 0) appendSb(chunkOut, gOut);
+                            appendSb(re.ptr, re.len);
+                        }
+                    } else {
+                        if (useOverflow) appendSb(subIn + i, wLen);
+                        else std::memcpy(chunkOut + gOut, subIn + i, wLen * sizeof(char16_t));
                     }
                     i += wLen;
                     continue;
