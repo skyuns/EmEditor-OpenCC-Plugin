@@ -25,6 +25,10 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #define IDR_DICT_ST_REGIONAL        306
 #define IDR_DICT_TW_PHRASES         307
 #define IDR_DICT_TW_PHRASES_REV     308
+#define IDR_MACRO_LOGIC             309
+#define IDR_MACRO_BLOCK_B           310
+#define IDR_MACRO_BLOCK_E           311
+#define IDR_MACRO_TWP_BLOCK_B       312
 
 #define IDD_PROPERTIES              401
 #define IDC_CHK_ENABLE_EXT          1002
@@ -41,11 +45,13 @@ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
 #define IDC_LBL_THREADS             1017
 #define IDC_CMB_THREADS             1018
 #define IDC_CHK_CAPS_SEGMENT        1006
-#define IDC_CHK_ALIGN_OFFICIAL      1007
+#define IDC_RAD_MODE_OFFICIAL       1007
+#define IDC_RAD_MODE_STANDARD       1008
+#define IDC_RAD_MODE_MACRO          1009
 
 #ifdef OPENCC_MODE_T2S
 
-// Properties Dialog (Option A: compact single-page 2x2 options for 1366x768, no scroll)
+// Properties Dialog (compact single-page layout for 1366x768, no scroll)
 IDD_PROPERTIES DIALOGEX 0, 0, 448, 290
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "OpenCC T2S - Properties"
@@ -54,12 +60,14 @@ BEGIN
     GROUPBOX        "", IDC_GRP_USAGE, 10, 2, 428, 76
     CONTROL         "", IDC_LV_SHORTCUTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 13, 412, 63
     GROUPBOX        "", IDC_GRP_OPTIONS, 10, 80, 428, 42
-    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 18, 90, 206, 10
-    AUTOCHECKBOX    "", IDC_CHK_ALIGN_OFFICIAL, 228, 90, 204, 10
-    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 18, 100, 206, 10
-    AUTOCHECKBOX    "", IDC_CHK_CAPS_SEGMENT, 228, 100, 204, 10
-    AUTOCHECKBOX    "", IDC_CHK_ENABLE_EXT, 18, 110, 206, 10
-    AUTOCHECKBOX    "", IDC_CHK_PREFER_BIG_JIEBA, 228, 110, 204, 10
+    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 18, 90, 196, 10
+    AUTORADIOBUTTON "", IDC_RAD_MODE_OFFICIAL,   218, 90, 100, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "", IDC_RAD_MODE_STANDARD,   320, 90,  52, 10
+    AUTORADIOBUTTON "", IDC_RAD_MODE_MACRO,      374, 90,  58, 10
+    AUTOCHECKBOX    "", IDC_CHK_CAPS_SEGMENT,     18, 100, 196, 10, WS_GROUP
+    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 218, 100, 214, 10
+    AUTOCHECKBOX    "", IDC_CHK_PREFER_BIG_JIEBA, 18, 110, 196, 10
+    AUTOCHECKBOX    "", IDC_CHK_ENABLE_EXT,      218, 110, 214, 10
     GROUPBOX        "", IDC_GRP_DICTS, 10, 124, 428, 143
     CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 135, 412, 130
     LTEXT           "", IDC_LBL_VERSION, 12, 272, 96, 12
@@ -78,18 +86,20 @@ IDR_DICT_CHARS              RCDATA "../dict_builtin/TSCharacters.txt"
 IDR_DICT_TW_VAR             RCDATA "../dict_builtin/TWVariants.txt"
 IDR_DICT_TW_VAR_REV_PHRASES RCDATA "../dict_builtin/TWVariantsRevPhrases.txt"
 IDR_DICT_TW_PHRASES_REV     RCDATA "../dict_builtin/TWPhrasesRev.txt"
+IDR_MACRO_LOGIC             RCDATA "../dict_builtin/Macro_T2S_Logic.txt"
+IDR_MACRO_BLOCK_E           RCDATA "../dict_builtin/Macro_T2S_BlockE.txt"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC T2S"
     IDS_STATUS_MESSAGE  "OpenCC Traditional to Simplified"
     IDS_PLUGIN_NAME     "OpenCC T2S"
-    IDS_PLUGIN_VERSION  "0.0.7.1"
+    IDS_PLUGIN_VERSION  "0.0.8.0"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,7,1
- PRODUCTVERSION 0,0,7,1
+ FILEVERSION 0,0,8,0
+ PRODUCTVERSION 0,0,8,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -102,12 +112,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC T2S Plug-in (Traditional to Simplified)\0"
-            VALUE "FileVersion", "0.0.7.1\0"
+            VALUE "FileVersion", "0.0.8.0\0"
             VALUE "InternalName", "OpenCC_T2S.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_T2S.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.7.1\0"
+            VALUE "ProductVersion", "0.0.8.0\0"
         END
     END
     BLOCK "VarFileInfo"
@@ -118,7 +128,7 @@ END
 
 #else
 
-// Properties Dialog (Option A: compact single-page 1x2 options for S2T, fits 1366x768)
+// Properties Dialog (compact single-page layout for S2T, fits 1366x768)
 IDD_PROPERTIES DIALOGEX 0, 0, 448, 290
 STYLE DS_SETFONT | DS_MODALFRAME | DS_FIXEDSYS | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "OpenCC S2T - Properties"
@@ -127,10 +137,12 @@ BEGIN
     GROUPBOX        "", IDC_GRP_USAGE, 10, 2, 428, 76
     CONTROL         "", IDC_LV_SHORTCUTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 13, 412, 63
     GROUPBOX        "", IDC_GRP_OPTIONS, 10, 80, 428, 32
-    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 18, 90, 206, 10
-    AUTOCHECKBOX    "", IDC_CHK_ALIGN_OFFICIAL, 228, 90, 204, 10
-    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 18, 100, 206, 10
-    AUTOCHECKBOX    "", IDC_CHK_CAPS_SEGMENT, 228, 100, 204, 10
+    AUTOCHECKBOX    "", IDC_CHK_NORMALIZE_COMPAT, 18, 90, 196, 10
+    AUTORADIOBUTTON "", IDC_RAD_MODE_OFFICIAL,   218, 90, 100, 10, WS_GROUP | WS_TABSTOP
+    AUTORADIOBUTTON "", IDC_RAD_MODE_STANDARD,   320, 90,  52, 10
+    AUTORADIOBUTTON "", IDC_RAD_MODE_MACRO,      374, 90,  58, 10
+    AUTOCHECKBOX    "", IDC_CHK_CAPS_SEGMENT,     18, 100, 196, 10, WS_GROUP
+    AUTOCHECKBOX    "", IDC_CHK_USE_CUSTOM_DICT, 218, 100, 214, 10
     GROUPBOX        "", IDC_GRP_DICTS, 10, 114, 428, 153
     CONTROL         "", IDC_LV_DICTS, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_NOSORTHEADER | WS_BORDER | WS_TABSTOP, 18, 125, 412, 140
     LTEXT           "", IDC_LBL_VERSION, 12, 272, 96, 12
@@ -150,18 +162,22 @@ IDR_DICT_CHARS          RCDATA "../dict_builtin/STCharacters.txt"
 IDR_DICT_TW_VAR         RCDATA "../dict_builtin/TWVariants.txt"
 IDR_DICT_TW_VAR_PHRASES RCDATA "../dict_builtin/TWVariantsPhrases.txt"
 IDR_DICT_TW_PHRASES     RCDATA "../dict_builtin/TWPhrases.txt"
+IDR_MACRO_LOGIC         RCDATA "../dict_builtin/Macro_S2T_Logic.txt"
+IDR_MACRO_BLOCK_B       RCDATA "../dict_builtin/Macro_S2T_BlockB.txt"
+IDR_MACRO_BLOCK_E       RCDATA "../dict_builtin/Macro_S2T_BlockE.txt"
+IDR_MACRO_TWP_BLOCK_B   RCDATA "../dict_builtin/Macro_S2TWP_BlockB.txt"
 
 STRINGTABLE
 BEGIN
     IDS_MENU_TEXT       "OpenCC S2T"
     IDS_STATUS_MESSAGE  "OpenCC Simplified to Traditional"
     IDS_PLUGIN_NAME     "OpenCC S2T"
-    IDS_PLUGIN_VERSION  "0.0.7.1"
+    IDS_PLUGIN_VERSION  "0.0.8.0"
 END
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 0,0,7,1
- PRODUCTVERSION 0,0,7,1
+ FILEVERSION 0,0,8,0
+ PRODUCTVERSION 0,0,8,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS 0x40004L
@@ -174,12 +190,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns\0"
             VALUE "FileDescription", "EmEditor OpenCC S2T Plug-in (Simplified to Traditional)\0"
-            VALUE "FileVersion", "0.0.7.1\0"
+            VALUE "FileVersion", "0.0.8.0\0"
             VALUE "InternalName", "OpenCC_S2T.dll\0"
             VALUE "LegalCopyright", "Copyright (c) 2026 skyuns (天匀). Licensed under the Apache License, Version 2.0.\0"
             VALUE "OriginalFilename", "OpenCC_S2T.dll\0"
             VALUE "ProductName", "EmEditor-OpenCC-Plugin\0"
-            VALUE "ProductVersion", "0.0.7.1\0"
+            VALUE "ProductVersion", "0.0.8.0\0"
         END
     END
     BLOCK "VarFileInfo"

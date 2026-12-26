@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.7.1
+// Version: 0.0.8.0
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -50,14 +50,14 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.7.1";
-static constexpr const char*    kPluginVersionA = "0.0.7.1";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.8.0";
+static constexpr const char*    kPluginVersionA = "0.0.8.0";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
 static constexpr const wchar_t* kRegValueUseAllThreads   = L"UseAllThreads";
 static constexpr const wchar_t* kRegValueCapsSegment     = L"CapsLockSegmentDisplay";
-static constexpr const wchar_t* kRegValueAlignOfficial   = L"AlignOfficial";
+static constexpr const wchar_t* kRegValueConversionMode  = L"ConversionMode";
 static constexpr const wchar_t* kRegValueVersion         = L"Version";
 #ifdef OPENCC_MODE_T2S
 static constexpr const wchar_t* kRegValuePreferBigJieba  = L"PreferBigJieba";
@@ -110,6 +110,10 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDR_DICT_ST_REGIONAL        306
 #define IDR_DICT_TW_PHRASES         307
 #define IDR_DICT_TW_PHRASES_REV     308
+#define IDR_MACRO_LOGIC             309
+#define IDR_MACRO_BLOCK_B           310
+#define IDR_MACRO_BLOCK_E           311
+#define IDR_MACRO_TWP_BLOCK_B       312
 
 #define IDD_PROPERTIES              401
 #define IDC_CHK_ENABLE_EXT          1002
@@ -126,7 +130,9 @@ static_assert(sizeof(wchar_t) == sizeof(char16_t), "Windows UTF-16LE wchar_t == 
 #define IDC_LBL_THREADS             1017
 #define IDC_CMB_THREADS             1018
 #define IDC_CHK_CAPS_SEGMENT        1006
-#define IDC_CHK_ALIGN_OFFICIAL      1007
+#define IDC_RAD_MODE_OFFICIAL       1007
+#define IDC_RAD_MODE_STANDARD       1008
+#define IDC_RAD_MODE_MACRO          1009
 
 namespace {
 
@@ -137,7 +143,7 @@ std::atomic<int>  g_normalizeCompatCache{ -1 }; // -1=unloaded, 0=skip compat, 1
 std::atomic<int>  g_useCustomDictCache{ -1 };   // -1=unloaded, 0=OFF (default), 1=load custom dicts
 std::atomic<int>  g_useAllThreadsCache{ -1 };   // -1=unloaded, 0=cores-2 (default), 1=all cores
 std::atomic<int>  g_capsSegmentCache{ -1 };     // -1=unloaded, 0=OFF (default), 1=CapsLock shows Jieba segments
-std::atomic<int>  g_alignOfficialCache{ -1 };   // -1=unloaded, 0=plugin behaviour, 1=align official (default)
+std::atomic<int>  g_conversionModeCache{ -1 };  // -1=unloaded, 0=Align OpenCC (default), 1=Standard, 2=Macro Logic
 std::atomic<bool> g_versionChecked{ false };
 #ifdef OPENCC_MODE_T2S
 std::atomic<int>  g_preferBigJiebaCache{ -1 };  // -1=unloaded, 0=jieba.dict.utf8 first (default), 1=dict.txt.big first
@@ -356,6 +362,129 @@ void SaveVersionPref(HWND hwndHint) {
     }
 }
 
+void SaveIntPref(HWND hwndHint, const wchar_t* valueName, int val, std::atomic<int>& cache) {
+    DWORD dwVal = static_cast<DWORD>(val);
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    bool saved = false;
+
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        LONG rc = Editor_RegSetValue(
+            eeHwnd,
+            EEREG_EMEDITORPLUGIN,
+            kPluginSection,
+            valueName,
+            REG_DWORD,
+            reinterpret_cast<const BYTE*>(&dwVal),
+            sizeof(dwVal),
+            0
+        );
+        if (rc == ERROR_SUCCESS) saved = true;
+    }
+
+    if (!saved) {
+        std::wstring iniPath = GetPortablePluginsIniPath();
+        if (!iniPath.empty()) {
+            wchar_t sBuf[32] = {};
+            std::swprintf(sBuf, 32, L"%d", val);
+            WritePrivateProfileStringW(kPluginSection, valueName, sBuf, iniPath.c_str());
+        } else {
+            std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
+            HKEY hKey = nullptr;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, subKey.c_str(), 0, nullptr, 0, KEY_SET_VALUE,
+                                nullptr, &hKey, nullptr) == ERROR_SUCCESS) {
+                RegSetValueExW(hKey, valueName, 0, REG_DWORD,
+                               reinterpret_cast<const BYTE*>(&dwVal), sizeof(dwVal));
+                RegCloseKey(hKey);
+            }
+        }
+    }
+
+    cache.store(val, std::memory_order_relaxed);
+}
+
+int LoadIntPref(HWND hwndHint, const wchar_t* valueName, int defaultVal, int minVal, int maxVal,
+                std::atomic<int>& cache) {
+    EnsurePrefsVersion(hwndHint);
+    int cached = cache.load(std::memory_order_relaxed);
+    if (cached >= minVal && cached <= maxVal) return cached;
+
+    int result = defaultVal;
+    HWND eeHwnd = (hwndHint && IsWindow(hwndHint)) ? hwndHint : g_hwndEmEditor.load(std::memory_order_relaxed);
+    bool loaded = false;
+    bool corrupt = false;
+
+    if (eeHwnd && IsWindow(eeHwnd)) {
+        DWORD dwVal = static_cast<DWORD>(defaultVal);
+        DWORD dwSize = sizeof(dwVal);
+        LRESULT rc = Editor_RegQueryValue(
+            eeHwnd,
+            EEREG_EMEDITORPLUGIN,
+            kPluginSection,
+            valueName,
+            REG_DWORD,
+            reinterpret_cast<BYTE*>(&dwVal),
+            &dwSize,
+            0
+        );
+        if (rc == ERROR_SUCCESS) {
+            if (dwSize == sizeof(DWORD) && dwVal >= static_cast<DWORD>(minVal) &&
+                dwVal <= static_cast<DWORD>(maxVal)) {
+                result = static_cast<int>(dwVal);
+            } else {
+                result = defaultVal;
+                corrupt = true;
+            }
+            loaded = true;
+        }
+    }
+
+    if (!loaded) {
+        std::wstring iniPath = GetPortablePluginsIniPath();
+        if (!iniPath.empty()) {
+            wchar_t sBuf[32] = {};
+            GetPrivateProfileStringW(kPluginSection, valueName, L"", sBuf, 32, iniPath.c_str());
+            if (sBuf[0] == L'\0') {
+                result = defaultVal;
+            } else {
+                wchar_t* endPtr = nullptr;
+                long v = std::wcstol(sBuf, &endPtr, 10);
+                if (endPtr && *endPtr == L'\0' && endPtr != sBuf && v >= minVal && v <= maxVal) {
+                    result = static_cast<int>(v);
+                } else {
+                    result = defaultVal;
+                    corrupt = true;
+                }
+            }
+        } else {
+            std::wstring subKey = std::wstring(L"Software\\EmSoft\\EmEditorPlugIns\\") + kPluginSection;
+            DWORD dwVal = static_cast<DWORD>(defaultVal);
+            DWORD dwSize = sizeof(dwVal);
+            LRESULT rc = RegGetValueW(HKEY_CURRENT_USER, subKey.c_str(), valueName,
+                                      RRF_RT_REG_DWORD, nullptr, &dwVal, &dwSize);
+            if (rc == ERROR_SUCCESS) {
+                if (dwSize == sizeof(DWORD) && dwVal >= static_cast<DWORD>(minVal) &&
+                    dwVal <= static_cast<DWORD>(maxVal)) {
+                    result = static_cast<int>(dwVal);
+                } else {
+                    result = defaultVal;
+                    corrupt = true;
+                }
+            }
+        }
+    }
+
+    if (corrupt) {
+        SaveIntPref(hwndHint, valueName, defaultVal, cache);
+        if (!g_prefCorruptWarned.exchange(true, std::memory_order_relaxed)) {
+            g_prefCorruptPending.store(true, std::memory_order_relaxed);
+        }
+        return defaultVal;
+    }
+
+    cache.store(result, std::memory_order_relaxed);
+    return result;
+}
+
 // On any version change (upgrade or downgrade), reset all options to
 // defaults so stale settings from another build cannot carry over.
 void EnsurePrefsVersion(HWND hwndHint) {
@@ -366,7 +495,7 @@ void EnsurePrefsVersion(HWND hwndHint) {
     SaveBoolPref(hwndHint, kRegValueUseCustomDict, false, g_useCustomDictCache);
     SaveBoolPref(hwndHint, kRegValueUseAllThreads, false, g_useAllThreadsCache);
     SaveBoolPref(hwndHint, kRegValueCapsSegment, false, g_capsSegmentCache);
-    SaveBoolPref(hwndHint, kRegValueAlignOfficial, true, g_alignOfficialCache);
+    SaveIntPref(hwndHint, kRegValueConversionMode, 0, g_conversionModeCache);
 #ifdef OPENCC_MODE_T2S
     SaveBoolPref(hwndHint, kRegValuePreferBigJieba, false, g_preferBigJiebaCache);
     SaveBoolPref(hwndHint, kRegValueEnableExtChars, false, g_enableExtCache);
@@ -419,12 +548,13 @@ inline void SaveCapsSegmentPref(HWND hwndHint, bool enabled) {
     SaveBoolPref(hwndHint, kRegValueCapsSegment, enabled, g_capsSegmentCache);
 }
 
-inline bool LoadAlignOfficialPref(HWND hwndHint) {
-    return LoadBoolPref(hwndHint, kRegValueAlignOfficial, true, g_alignOfficialCache);
+inline int LoadConversionModePref(HWND hwndHint) {
+    return LoadIntPref(hwndHint, kRegValueConversionMode, 0, 0, 2, g_conversionModeCache);
 }
 
-inline void SaveAlignOfficialPref(HWND hwndHint, bool enabled) {
-    SaveBoolPref(hwndHint, kRegValueAlignOfficial, enabled, g_alignOfficialCache);
+inline void SaveConversionModePref(HWND hwndHint, int mode) {
+    if (mode < 0 || mode > 2) mode = 0;
+    SaveIntPref(hwndHint, kRegValueConversionMode, mode, g_conversionModeCache);
 }
 
 #ifdef OPENCC_MODE_T2S
@@ -468,11 +598,12 @@ struct PropsDlgCtx {
     UINT langId;
     bool normalizeCompat;
     bool useCustomDict;
+    bool savedUseCustomDict;
     bool useAllThreads;
     bool preferBigJieba;
     bool enableExtChars;
     bool capsSegmentDisplay;
-    bool alignOfficial;
+    int conversionMode; // 0=Align OpenCC (default), 1=Standard, 2=Macro Logic
     HFONT hLinkFont = nullptr;
     HICON hTitleIconSmall = nullptr;
     HICON hTitleIconBig = nullptr;
@@ -606,8 +737,8 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             SetDlgItemTextW(hDlg, IDC_GRP_USAGE, PickLang(
                 lid,
                 L"Usage (Toolbar Click)",
-                L"操作方式（點擊工具列按鈕）",
-                L"操作方式（点击工具栏按钮）"
+                L"操作方式 (點擊工具列按鈕)",
+                L"操作方式 (点击工具栏按钮)"
             ));
             SetDlgItemTextW(hDlg, IDC_GRP_OPTIONS, PickLang(
                 lid,
@@ -618,10 +749,10 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             SetDlgItemTextW(hDlg, IDC_GRP_DICTS, PickLang(
                 lid,
                 L"External Dictionaries (optional, under dictionary\\)",
-                L"外部詞庫說明（皆選配，請放於與 DLL 同目錄的 dictionary\\）",
-                L"外部词库说明（皆选配，请放于与 DLL 同目录的 dictionary\\）"
+                L"外部詞庫說明 (皆選配，請放於與 DLL 同資料夾的 dictionary\\)",
+                L"外部词库说明 (皆选配，请放于与 DLL 同文件夹的 dictionary\\)"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.7.1");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.8.0");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
             SetDlgItemTextW(hDlg, IDC_LBL_THREADS, PickLang(lid, L"Threads:", L"執行緒：", L"线程："));
             {
@@ -631,12 +762,12 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 wchar_t allBuf[64]  = {};
                 std::swprintf(autoBuf, 64, PickLang(lid,
                     L"Auto (Cores - 2: %d)",
-                    L"自動（核心 - 2：%d）",
-                    L"自动（核心 - 2：%d）"), autoN);
+                    L"自動 (核心 - 2：%d)",
+                    L"自动 (核心 - 2：%d)"), autoN);
                 std::swprintf(allBuf, 64, PickLang(lid,
                     L"All Cores (%d)",
-                    L"全核心（%d）",
-                    L"全核心（%d）"), allN);
+                    L"全核心 (%d)",
+                    L"全核心 (%d)"), allN);
                 HWND hCmb = GetDlgItem(hDlg, IDC_CMB_THREADS);
                 if (hCmb) {
                     SendMessageW(hCmb, CB_RESETCONTENT, 0, 0);
@@ -663,17 +794,17 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 
             SetDlgItemTextW(hDlg, IDC_CHK_NORMALIZE_COMPAT, PickLang(
                 lid,
-                L"CJK Compatibility normalization (default ON)",
-                L"啟用 CJK 相容漢字正規化（預設開啟）",
-                L"启用 CJK 兼容汉字归一化（默认开启）"
+                L"CJK compat norm (default ON)",
+                L"啟用 CJK 相容漢字正規化 (預設開啟)",
+                L"启用 CJK 兼容汉字归一化 (默认开启)"
             ));
             CheckDlgButton(hDlg, IDC_CHK_NORMALIZE_COMPAT, ctx->normalizeCompat ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_USE_CUSTOM_DICT, PickLang(
                 lid,
                 L"Enable custom dicts (default OFF)",
-                L"啟用客製化詞庫（預設關閉）",
-                L"启用定制化词库（默认关闭）"
+                L"啟用客製化詞庫 (預設關閉)",
+                L"启用定制化词库 (默认关闭)"
             ));
             CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT, ctx->useCustomDict ? BST_CHECKED : BST_UNCHECKED);
 
@@ -681,34 +812,58 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             SetDlgItemTextW(hDlg, IDC_CHK_PREFER_BIG_JIEBA, PickLang(
                 lid,
                 L"Prefer dict.txt.big for Jieba (default OFF)",
-                L"優先載入 dict.txt.big 結巴詞典（預設關閉）",
-                L"优先加载 dict.txt.big 结巴词典（默认关闭）"
+                L"優先載入 dict.txt.big 結巴詞典 (預設關閉)",
+                L"优先加载 dict.txt.big 结巴词典 (默认关闭)"
             ));
             CheckDlgButton(hDlg, IDC_CHK_PREFER_BIG_JIEBA, ctx->preferBigJieba ? BST_CHECKED : BST_UNCHECKED);
 
             SetDlgItemTextW(hDlg, IDC_CHK_ENABLE_EXT, PickLang(
                 lid,
-                L"Enable Ext chars (default OFF)",
-                L"啟用擴充字（預設關閉）",
-                L"启用扩展字（默认关闭）"
+                L"Enable tofu-risk Ext chars (default OFF)",
+                L"啟用豆腐擴充字 (預設關閉)",
+                L"启用豆腐扩展字 (默认关闭)"
             ));
             CheckDlgButton(hDlg, IDC_CHK_ENABLE_EXT, ctx->enableExtChars ? BST_CHECKED : BST_UNCHECKED);
 #endif
             SetDlgItemTextW(hDlg, IDC_CHK_CAPS_SEGMENT, PickLang(
                 lid,
-                L"Turn on Caps Lock to show Jieba segmentation (default OFF)",
-                L"開啟 Caps Lock 來顯示結巴分詞（預設關閉）",
-                L"开启 Caps Lock 来显示结巴分词（默认关闭）"
+                L"Caps Lock shows Jieba segmentation (default OFF)",
+                L"開啟 Caps Lock 來顯示結巴分詞 (預設關閉)",
+                L"开启 Caps Lock 来显示结巴分词 (默认关闭)"
             ));
             CheckDlgButton(hDlg, IDC_CHK_CAPS_SEGMENT, ctx->capsSegmentDisplay ? BST_CHECKED : BST_UNCHECKED);
 
-            SetDlgItemTextW(hDlg, IDC_CHK_ALIGN_OFFICIAL, PickLang(
+            SetDlgItemTextW(hDlg, IDC_RAD_MODE_OFFICIAL, PickLang(
                 lid,
-                L"Align OpenCC Behavior (default ON)",
-                L"對齊 OpenCC 行為（預設開啟）",
-                L"对齐 OpenCC 行为（默认开启）"
+                L"Align OpenCC (default)",
+                L"對齊 OpenCC (預設)",
+                L"对齐 OpenCC (默认)"
             ));
-            CheckDlgButton(hDlg, IDC_CHK_ALIGN_OFFICIAL, ctx->alignOfficial ? BST_CHECKED : BST_UNCHECKED);
+            SetDlgItemTextW(hDlg, IDC_RAD_MODE_STANDARD, PickLang(
+                lid,
+                L"Standard",
+                L"外掛標準",
+                L"插件标准"
+            ));
+            SetDlgItemTextW(hDlg, IDC_RAD_MODE_MACRO, PickLang(
+                lid,
+                L"Macro Logic",
+                L"巨集邏輯",
+                L"宏逻辑"
+            ));
+            CheckRadioButton(hDlg, IDC_RAD_MODE_OFFICIAL, IDC_RAD_MODE_MACRO,
+                             IDC_RAD_MODE_OFFICIAL + ctx->conversionMode);
+            {
+                HWND hChkCustom = GetDlgItem(hDlg, IDC_CHK_USE_CUSTOM_DICT);
+                if (ctx->conversionMode == 2) {
+                    CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT, BST_CHECKED);
+                    if (hChkCustom) EnableWindow(hChkCustom, FALSE);
+                } else {
+                    if (hChkCustom) EnableWindow(hChkCustom, TRUE);
+                    CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT,
+                                   ctx->savedUseCustomDict ? BST_CHECKED : BST_UNCHECKED);
+                }
+            }
             SetDlgItemTextW(hDlg, IDOK, PickLang(lid, L"OK", L"確定", L"确定"));
             SetDlgItemTextW(hDlg, IDCANCEL, PickLang(lid, L"Cancel", L"取消", L"取消"));
 
@@ -722,54 +877,54 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             if (lid == 1028 || lid == 3076 || lid == 5124) {
                 if (kIsT2S) {
                     shortcutRows = {
-                        { L"直接點擊",     L"執行 TW2S 繁簡轉換（內建基準 + 較新官方覆寫）" },
-                        { L"Ctrl + 點擊",  L"啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）" },
-                        { L"Shift + 點擊", L"轉換地域用詞（TW2SP；同時按 Alt 時由 Alt 優先略過）" },
-                        { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 T2S，優先於 Shift）" },
-                        { L"開啟 Caps Lock", L"顯示結巴分詞（需勾選選項，搭配 Ctrl + 點擊；限 10 行／200 字元內）" }
+                        { L"直接點擊",     L"執行繁簡轉換 (TW2S；內建基準 + 較新官方覆寫)" },
+                        { L"Ctrl + 點擊",  L"啟用結巴分詞 (需於 dictionary\\ 放置詞庫)" },
+                        { L"Shift + 點擊", L"轉換地域用詞 (TW2SP；同時按 Alt 時由 Alt 優先而略過)" },
+                        { L"Alt + 點擊",   L"略過台灣字形 (純 T2S，優先於 Shift)" },
+                        { L"開啟 Caps Lock", L"顯示結巴分詞 (需勾選選項，搭配 Ctrl + 點擊；限 10 行／200 字元內)" }
                     };
                 } else {
                     shortcutRows = {
-                        { L"直接點擊",     L"執行 S2TW 繁簡轉換（內建基準 + 較新官方覆寫）" },
-                        { L"Ctrl + 點擊",  L"啟用官方標準結巴分詞（需於 dictionary\\ 放置詞庫）" },
-                        { L"Shift + 點擊", L"轉換地域用詞（S2TWP；同時按 Alt 時由 Alt 優先略過）" },
-                        { L"Alt + 點擊",   L"略過台灣字形與地域用詞（純 S2T，優先於 Shift）" },
-                        { L"開啟 Caps Lock", L"顯示結巴分詞（需勾選選項，搭配 Ctrl + 點擊；限 10 行／200 字元內）" }
+                        { L"直接點擊",     L"執行繁簡轉換 (S2TW；內建基準 + 較新官方覆寫)" },
+                        { L"Ctrl + 點擊",  L"啟用結巴分詞 (需於 dictionary\\ 放置詞庫)" },
+                        { L"Shift + 點擊", L"轉換地域用詞 (S2TWP；同時按 Alt 時由 Alt 優先而略過)" },
+                        { L"Alt + 點擊",   L"略過台灣字形 (純 S2T，優先於 Shift)" },
+                        { L"開啟 Caps Lock", L"顯示結巴分詞 (需勾選選項，搭配 Ctrl + 點擊；限 10 行／200 字元內)" }
                     };
                 }
             } else if (lid == 2052 || lid == 4100) {
                 if (kIsT2S) {
                     shortcutRows = {
-                        { L"直接点击",     L"执行 TW2S 繁简转换（内置基准 + 较新官方覆盖）" },
-                        { L"Ctrl + 点击",  L"启用官方标准结巴分词（需于 dictionary\\ 放置词库）" },
-                        { L"Shift + 点击", L"转换地域用词（TW2SP；同时按 Alt 时由 Alt 优先略过）" },
-                        { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 T2S，优先于 Shift）" },
-                        { L"开启 Caps Lock", L"显示结巴分词（需勾选选项，搭配 Ctrl + 点击；限 10 行／200 字符内）" }
+                        { L"直接点击",     L"执行繁简转换 (TW2S；内置基准 + 较新官方覆盖)" },
+                        { L"Ctrl + 点击",  L"启用结巴分词 (需于 dictionary\\ 放置词库)" },
+                        { L"Shift + 点击", L"转换地域用词 (TW2SP；同时按 Alt 时由 Alt 优先而略过)" },
+                        { L"Alt + 点击",   L"略过台湾字形 (纯 T2S，优先于 Shift)" },
+                        { L"开启 Caps Lock", L"显示结巴分词 (需勾选选项，搭配 Ctrl + 点击；限 10 行／200 字符内)" }
                     };
                 } else {
                     shortcutRows = {
-                        { L"直接点击",     L"执行 S2TW 繁简转换（内置基准 + 较新官方覆盖）" },
-                        { L"Ctrl + 点击",  L"启用官方标准结巴分词（需于 dictionary\\ 放置词库）" },
-                        { L"Shift + 点击", L"转换地域用词（S2TWP；同时按 Alt 时由 Alt 优先略过）" },
-                        { L"Alt + 点击",   L"略过台湾字形与地域用词（纯 S2T，优先于 Shift）" },
-                        { L"开启 Caps Lock", L"显示结巴分词（需勾选选项，搭配 Ctrl + 点击；限 10 行／200 字符内）" }
+                        { L"直接点击",     L"执行繁简转换 (S2TW；内置基准 + 较新官方覆盖)" },
+                        { L"Ctrl + 点击",  L"启用结巴分词 (需于 dictionary\\ 放置词库)" },
+                        { L"Shift + 点击", L"转换地域用词 (S2TWP；同时按 Alt 时由 Alt 优先而略过)" },
+                        { L"Alt + 点击",   L"略过台湾字形 (纯 S2T，优先于 Shift)" },
+                        { L"开启 Caps Lock", L"显示结巴分词 (需勾选选项，搭配 Ctrl + 点击；限 10 行／200 字符内)" }
                     };
                 }
             } else {
                 if (kIsT2S) {
                     shortcutRows = {
-                        { L"Click",         L"Execute TW2S conversion (built-in + newer official dicts)" },
-                        { L"Ctrl + Click",  L"Enable official cppjieba (requires dict in dictionary\\)" },
+                        { L"Click",         L"Convert Trad to Simp (TW2S; built-in + newer official dicts)" },
+                        { L"Ctrl + Click",  L"Enable Jieba segmentation (requires dict in dictionary\\)" },
                         { L"Shift + Click", L"Convert regional idioms (TW2SP; Alt overrides Shift)" },
-                        { L"Alt + Click",   L"Skip TW variants & idioms (pure T2S; overrides Shift)" },
+                        { L"Alt + Click",   L"Skip TW variants (pure T2S; overrides Shift)" },
                         { L"Caps Lock ON", L"Show Jieba segmentation (opt-in; use with Ctrl + Click; max 10 lines / 200 chars)" }
                     };
                 } else {
                     shortcutRows = {
-                        { L"Click",         L"Execute S2TW conversion (built-in + newer official dicts)" },
-                        { L"Ctrl + Click",  L"Enable official cppjieba (requires dict in dictionary\\)" },
+                        { L"Click",         L"Convert Simp to Trad (S2TW; built-in + newer official dicts)" },
+                        { L"Ctrl + Click",  L"Enable Jieba segmentation (requires dict in dictionary\\)" },
                         { L"Shift + Click", L"Convert regional idioms (S2TWP; Alt overrides Shift)" },
-                        { L"Alt + Click",   L"Skip TW variants & idioms (pure S2T; overrides Shift)" },
+                        { L"Alt + Click",   L"Skip TW variants (pure S2T; overrides Shift)" },
                         { L"Caps Lock ON", L"Show Jieba segmentation (opt-in; use with Ctrl + Click; max 10 lines / 200 chars)" }
                     };
                 }
@@ -789,14 +944,14 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             if (lid == 1028 || lid == 3076 || lid == 5124) {
                 if (kIsT2S) {
                     dictRows = {
-                        { L"TSPhrases.txt",                    L"[官方覆寫] 繁轉簡短語（新於 DLL 時生效）" },
-                        { L"TSCharacters.txt",                 L"[官方覆寫] 繁轉簡單字（含擴充候選，新於 DLL 時生效）" },
-                        { L"TWVariants.txt",                   L"[官方覆寫] 台灣標準異體字（新於 DLL 時生效）" },
-                        { L"TWVariantsRevPhrases.txt",         L"[官方覆寫] 台灣異體字反向防護短語（新於 DLL 時生效）" },
-                        { L"TWPhrasesRev.txt",                 L"[官方覆寫] 台灣慣用詞反向表（Shift / TW2SP）" },
-                        { L"CJK_Compatibility_Ideographs.txt", L"[官方覆寫] CJK 相容漢字正規化（存在即覆寫）" },
-                        { L"T2SrawPhraseExpandedData.txt",     L"[客製・區塊 B] 優先覆寫官方主詞庫（需勾選客製）" },
-                        { L"T2SrawExceptionData.txt",          L"[客製・區塊 E] 最高優先鎖定最終輸出（需勾選客製）" },
+                        { L"TSPhrases.txt",                    L"[官方覆寫] 繁轉簡短語 (新於 DLL 時生效)" },
+                        { L"TSCharacters.txt",                 L"[官方覆寫] 繁轉簡單字 (含擴充候選，新於 DLL 時生效)" },
+                        { L"TWVariants.txt",                   L"[官方覆寫] 台灣標準異體字 (新於 DLL 時生效)" },
+                        { L"TWVariantsRevPhrases.txt",         L"[官方覆寫] 台灣異體字反向防護短語 (新於 DLL 時生效)" },
+                        { L"TWPhrasesRev.txt",                 L"[官方覆寫] 台灣慣用詞反向表 (Shift / TW2SP)" },
+                        { L"CJK_Compatibility_Ideographs.txt", L"[官方覆寫] CJK 相容漢字正規化 (存在即覆寫)" },
+                        { L"T2SrawPhraseExpandedData.txt",     L"[客製・區塊 B] 優先覆寫官方主詞庫 (需勾選客製)" },
+                        { L"T2SrawExceptionData.txt",          L"[客製・區塊 E] 最高優先鎖定最終輸出 (需勾選客製)" },
                         { L"jieba.dict.utf8",                  L"[結巴詞庫] 結巴詞典 (預設載入，缺則用 dict.txt.big)" },
                         { L"hmm_model.utf8",                   L"[結巴詞庫] 未登錄詞 HMM 隱馬可夫模型" },
                         { L"user.dict.utf8",                   L"[結巴詞庫] 使用者自訂分詞詞典" },
@@ -804,15 +959,15 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                     };
                 } else {
                     dictRows = {
-                        { L"STPhrases.txt",                              L"[官方覆寫] 簡轉繁主短語（新於 DLL 時生效）" },
-                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[官方覆寫] 區域詞衍生防護短語（新於 DLL 時生效）" },
-                        { L"STCharacters.txt",                           L"[官方覆寫] 簡轉繁單字（新於 DLL 時生效）" },
-                        { L"TWVariants.txt",                             L"[官方覆寫] 台灣標準異體字（新於 DLL 時生效）" },
-                        { L"TWVariantsPhrases.txt",                      L"[官方覆寫] 台灣異體字正向防護短語（新於 DLL 時生效）" },
-                        { L"TWPhrases.txt",                              L"[官方覆寫] 台灣慣用詞表（Shift / S2TWP）" },
-                        { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆寫] CJK 相容漢字正規化（存在即覆寫）" },
-                        { L"S2TrawPhraseExpandedData.txt",               L"[客製・區塊 B] 優先覆寫官方主詞庫（需勾選客製）" },
-                        { L"S2TrawExceptionData.txt",                    L"[客製・區塊 E] 最高優先鎖定最終輸出（需勾選客製）" },
+                        { L"STPhrases.txt",                              L"[官方覆寫] 簡轉繁主短語 (新於 DLL 時生效)" },
+                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[官方覆寫] 區域詞衍生防護短語 (新於 DLL 時生效)" },
+                        { L"STCharacters.txt",                           L"[官方覆寫] 簡轉繁單字 (新於 DLL 時生效)" },
+                        { L"TWVariants.txt",                             L"[官方覆寫] 台灣標準異體字 (新於 DLL 時生效)" },
+                        { L"TWVariantsPhrases.txt",                      L"[官方覆寫] 台灣異體字正向防護短語 (新於 DLL 時生效)" },
+                        { L"TWPhrases.txt",                              L"[官方覆寫] 台灣慣用詞表 (Shift / S2TWP)" },
+                        { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆寫] CJK 相容漢字正規化 (存在即覆寫)" },
+                        { L"S2TrawPhraseExpandedData.txt",               L"[客製・區塊 B] 優先覆寫官方主詞庫 (需勾選客製)" },
+                        { L"S2TrawExceptionData.txt",                    L"[客製・區塊 E] 最高優先鎖定最終輸出 (需勾選客製)" },
                         { L"jieba.dict.utf8",                            L"[結巴詞庫] 結巴詞典 (預設載入，缺則用 dict.txt.big)" },
                         { L"hmm_model.utf8",                             L"[結巴詞庫] 未登錄詞 HMM 隱馬可夫模型" },
                         { L"user.dict.utf8",                             L"[結巴詞庫] 使用者自訂分詞詞典" },
@@ -822,14 +977,14 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             } else if (lid == 2052 || lid == 4100) {
                 if (kIsT2S) {
                     dictRows = {
-                        { L"TSPhrases.txt",                    L"[官方覆盖] 繁转简短语（新于 DLL 时生效）" },
-                        { L"TSCharacters.txt",                 L"[官方覆盖] 繁转简单字（含扩展候选，新于 DLL 时生效）" },
-                        { L"TWVariants.txt",                   L"[官方覆盖] 台湾标准异体字（新于 DLL 时生效）" },
-                        { L"TWVariantsRevPhrases.txt",         L"[官方覆盖] 台湾异体字反向防护短语（新于 DLL 时生效）" },
-                        { L"TWPhrasesRev.txt",                 L"[官方覆盖] 台湾惯用词反向表（Shift / TW2SP）" },
-                        { L"CJK_Compatibility_Ideographs.txt", L"[官方覆盖] CJK 兼容汉字归一化（存在即覆盖）" },
-                        { L"T2SrawPhraseExpandedData.txt",     L"[定制・区块 B] 优先覆盖官方主词库（需勾选定制）" },
-                        { L"T2SrawExceptionData.txt",          L"[定制・区块 E] 最高优先锁定最终输出（需勾选定制）" },
+                        { L"TSPhrases.txt",                    L"[官方覆盖] 繁转简短语 (新于 DLL 时生效)" },
+                        { L"TSCharacters.txt",                 L"[官方覆盖] 繁转简单字 (含扩展候选，新于 DLL 时生效)" },
+                        { L"TWVariants.txt",                   L"[官方覆盖] 台湾标准异体字 (新于 DLL 时生效)" },
+                        { L"TWVariantsRevPhrases.txt",         L"[官方覆盖] 台湾异体字反向防护短语 (新于 DLL 时生效)" },
+                        { L"TWPhrasesRev.txt",                 L"[官方覆盖] 台湾惯用词反向表 (Shift / TW2SP)" },
+                        { L"CJK_Compatibility_Ideographs.txt", L"[官方覆盖] CJK 兼容汉字归一化 (存在即覆盖)" },
+                        { L"T2SrawPhraseExpandedData.txt",     L"[定制・区块 B] 优先覆盖官方主词库 (需勾选定制)" },
+                        { L"T2SrawExceptionData.txt",          L"[定制・区块 E] 最高优先锁定最终输出 (需勾选定制)" },
                         { L"jieba.dict.utf8",                  L"[结巴词库] 结巴词典 (默认加载，缺则用 dict.txt.big)" },
                         { L"hmm_model.utf8",                   L"[结巴词库] 未登录词 HMM 隐马尔可夫模型" },
                         { L"user.dict.utf8",                   L"[结巴词库] 用户自定义分词词典" },
@@ -837,15 +992,15 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                     };
                 } else {
                     dictRows = {
-                        { L"STPhrases.txt",                              L"[官方覆盖] 简转繁主短语（新于 DLL 时生效）" },
-                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[官方覆盖] 区域词衍生防护短语（新于 DLL 时生效）" },
-                        { L"STCharacters.txt",                           L"[官方覆盖] 简转繁单字（新于 DLL 时生效）" },
-                        { L"TWVariants.txt",                             L"[官方覆盖] 台湾标准异体字（新于 DLL 时生效）" },
-                        { L"TWVariantsPhrases.txt",                      L"[官方覆盖] 台湾异体字正向防护短语（新于 DLL 时生效）" },
-                        { L"TWPhrases.txt",                              L"[官方覆盖] 台湾惯用词表（Shift / S2TWP）" },
-                        { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆盖] CJK 兼容汉字归一化（存在即覆盖）" },
-                        { L"S2TrawPhraseExpandedData.txt",               L"[定制・区块 B] 优先覆盖官方主词库（需勾选定制）" },
-                        { L"S2TrawExceptionData.txt",                    L"[定制・区块 E] 最高优先锁定最终输出（需勾选定制）" },
+                        { L"STPhrases.txt",                              L"[官方覆盖] 简转繁主短语 (新于 DLL 时生效)" },
+                        { L"STPhrases_GeneratedFromRegionalPhrases.txt", L"[官方覆盖] 区域词衍生防护短语 (新于 DLL 时生效)" },
+                        { L"STCharacters.txt",                           L"[官方覆盖] 简转繁单字 (新于 DLL 时生效)" },
+                        { L"TWVariants.txt",                             L"[官方覆盖] 台湾标准异体字 (新于 DLL 时生效)" },
+                        { L"TWVariantsPhrases.txt",                      L"[官方覆盖] 台湾异体字正向防护短语 (新于 DLL 时生效)" },
+                        { L"TWPhrases.txt",                              L"[官方覆盖] 台湾惯用词表 (Shift / S2TWP)" },
+                        { L"CJK_Compatibility_Ideographs.txt",           L"[官方覆盖] CJK 兼容汉字归一化 (存在即覆盖)" },
+                        { L"S2TrawPhraseExpandedData.txt",               L"[定制・区块 B] 优先覆盖官方主词库 (需勾选定制)" },
+                        { L"S2TrawExceptionData.txt",                    L"[定制・区块 E] 最高优先锁定最终输出 (需勾选定制)" },
                         { L"jieba.dict.utf8",                            L"[结巴词库] 结巴词典 (默认加载，缺则用 dict.txt.big)" },
                         { L"hmm_model.utf8",                             L"[结巴词库] 未登录词 HMM 隐马尔可夫模型" },
                         { L"user.dict.utf8",                             L"[结巴词库] 用户自定义分词词典" },
@@ -933,13 +1088,44 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
             ShellExecuteW(hDlg, L"open", kGithubUrl, nullptr, nullptr, SW_SHOWNORMAL);
             return TRUE;
         }
+        if ((id == IDC_RAD_MODE_OFFICIAL || id == IDC_RAD_MODE_STANDARD || id == IDC_RAD_MODE_MACRO) &&
+            HIWORD(wParam) == BN_CLICKED) {
+            PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
+            if (ctx) {
+                ctx->conversionMode = static_cast<int>(id - IDC_RAD_MODE_OFFICIAL);
+                HWND hChkCustom = GetDlgItem(hDlg, IDC_CHK_USE_CUSTOM_DICT);
+                if (ctx->conversionMode == 2) {
+                    CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT, BST_CHECKED);
+                    if (hChkCustom) EnableWindow(hChkCustom, FALSE);
+                } else {
+                    if (hChkCustom) EnableWindow(hChkCustom, TRUE);
+                    CheckDlgButton(hDlg, IDC_CHK_USE_CUSTOM_DICT,
+                                   ctx->savedUseCustomDict ? BST_CHECKED : BST_UNCHECKED);
+                }
+            }
+            return TRUE;
+        }
+        if (id == IDC_CHK_USE_CUSTOM_DICT && HIWORD(wParam) == BN_CLICKED) {
+            PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
+            if (ctx && ctx->conversionMode != 2) {
+                ctx->savedUseCustomDict = (IsDlgButtonChecked(hDlg, IDC_CHK_USE_CUSTOM_DICT) == BST_CHECKED);
+            }
+            return TRUE;
+        }
         if (id == IDOK) {
             PropsDlgCtx* ctx = reinterpret_cast<PropsDlgCtx*>(GetWindowLongPtrW(hDlg, DWLP_USER));
             if (ctx) {
                 ctx->normalizeCompat = (IsDlgButtonChecked(hDlg, IDC_CHK_NORMALIZE_COMPAT) == BST_CHECKED);
                 SaveNormalizeCompatPref(ctx->hwndEditor, ctx->normalizeCompat);
-                ctx->useCustomDict = (IsDlgButtonChecked(hDlg, IDC_CHK_USE_CUSTOM_DICT) == BST_CHECKED);
-                SaveUseCustomDictPref(ctx->hwndEditor, ctx->useCustomDict);
+                if (IsDlgButtonChecked(hDlg, IDC_RAD_MODE_MACRO) == BST_CHECKED) ctx->conversionMode = 2;
+                else if (IsDlgButtonChecked(hDlg, IDC_RAD_MODE_STANDARD) == BST_CHECKED) ctx->conversionMode = 1;
+                else ctx->conversionMode = 0;
+                SaveConversionModePref(ctx->hwndEditor, ctx->conversionMode);
+                if (ctx->conversionMode != 2) {
+                    ctx->savedUseCustomDict = (IsDlgButtonChecked(hDlg, IDC_CHK_USE_CUSTOM_DICT) == BST_CHECKED);
+                }
+                ctx->useCustomDict = ctx->savedUseCustomDict;
+                SaveUseCustomDictPref(ctx->hwndEditor, ctx->savedUseCustomDict);
                 LRESULT sel = SendDlgItemMessageW(hDlg, IDC_CMB_THREADS, CB_GETCURSEL, 0, 0);
                 ctx->useAllThreads = (sel == 1);
                 SaveUseAllThreadsPref(ctx->hwndEditor, ctx->useAllThreads);
@@ -951,8 +1137,6 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
 #endif
                 ctx->capsSegmentDisplay = (IsDlgButtonChecked(hDlg, IDC_CHK_CAPS_SEGMENT) == BST_CHECKED);
                 SaveCapsSegmentPref(ctx->hwndEditor, ctx->capsSegmentDisplay);
-                ctx->alignOfficial = (IsDlgButtonChecked(hDlg, IDC_CHK_ALIGN_OFFICIAL) == BST_CHECKED);
-                SaveAlignOfficialPref(ctx->hwndEditor, ctx->alignOfficial);
             }
             EndDialog(hDlg, IDOK);
             return TRUE;
@@ -1038,7 +1222,19 @@ opencc_ee::BuiltinDicts LoadBuiltinDicts() {
         auto twp = LoadRcData(IDR_DICT_TW_PHRASES);
         bd.twPhrases = twp.data;
         bd.twPhrasesLen = twp.len;
+        auto mb = LoadRcData(IDR_MACRO_BLOCK_B);
+        bd.macroBlockB = mb.data;
+        bd.macroBlockBLen = mb.len;
+        auto mtwpb = LoadRcData(IDR_MACRO_TWP_BLOCK_B);
+        bd.macroTwpBlockB = mtwpb.data;
+        bd.macroTwpBlockBLen = mtwpb.len;
     }
+    auto ml = LoadRcData(IDR_MACRO_LOGIC);
+    bd.macroLogic = ml.data;
+    bd.macroLogicLen = ml.len;
+    auto me = LoadRcData(IDR_MACRO_BLOCK_E);
+    bd.macroBlockE = me.data;
+    bd.macroBlockELen = me.len;
     return bd;
 }
 
@@ -1229,10 +1425,12 @@ void RunPluginConversion(HWND hwndView) {
         cfg.isT2S = kIsT2S;
         cfg.isAlt = isAlt;
         cfg.twPhrases = (isShift && !isAlt); // Alt takes priority over Shift
-        cfg.useCustomDict = LoadUseCustomDictPref(hwndView);
+        const int convMode = LoadConversionModePref(hwndView);
+        cfg.useCustomDict = (convMode == 2) ? true : LoadUseCustomDictPref(hwndView);
         cfg.wantJieba = isCtrl;
         cfg.normalizeCompat = LoadNormalizeCompatPref(hwndView);
-        cfg.alignOfficial = LoadAlignOfficialPref(hwndView);
+        cfg.alignOfficial = (convMode == 0);
+        cfg.macroLogic = (convMode == 2);
 #ifdef OPENCC_MODE_T2S
         cfg.preferBigJieba = LoadPreferBigJiebaPref(hwndView);
         cfg.charactersExt = LoadEnableExtPref(hwndView);
@@ -1836,8 +2034,8 @@ void RunPluginConversion(HWND hwndView) {
                     std::swprintf(warnBuf, 320, PickLang(
                         langId,
                         L"Warning: only %llu / %llu UTF-16 chars were read (%zu chunks). Some text may not have been converted.",
-                        L"⚠️ 警告：實際僅讀取 %llu / %llu 字元（共 %zu 區塊），部分文字可能未完成轉換。",
-                        L"⚠️ 警告：实际仅读取 %llu / %llu 字符（共 %zu 区块），部分文本可能未完成转换。"),
+                        L"⚠️ 警告：實際僅讀取 %llu / %llu 字元 (共 %zu 區塊)，部分文字可能未完成轉換。",
+                        L"⚠️ 警告：实际仅读取 %llu / %llu 字符 (共 %zu 区块)，部分文本可能未完成转换。"),
                         static_cast<unsigned long long>(totalCharsRead),
                         static_cast<unsigned long long>(estLen),
                         chunkList.size());
@@ -1914,6 +2112,10 @@ void RunPluginConversion(HWND hwndView) {
         std::wstring extSC = (kIsT2S && cfg.charactersExt) ? L"扩展字，" : L"";
         std::wstring extEN = (kIsT2S && cfg.charactersExt) ? L"Ext, " : L"";
 
+        std::wstring macroTC = engine->effectiveMacroLogic ? L"巨集邏輯，" : L"";
+        std::wstring macroSC = engine->effectiveMacroLogic ? L"宏逻辑，" : L"";
+        std::wstring macroEN = engine->effectiveMacroLogic ? L"Macro Logic, " : L"";
+
         std::wstring customTC = engine->effectiveCustomDict ? L"客製，" : L"";
         std::wstring customSC = engine->effectiveCustomDict ? L"定制，" : L"";
         std::wstring customEN = engine->effectiveCustomDict ? L"Custom, " : L"";
@@ -1927,11 +2129,13 @@ void RunPluginConversion(HWND hwndView) {
             if (langId == 1028 || langId == 3076 || langId == 5124) {
                 status = L"ℹ️ 內容未包含需要變更的文字，未執行 " + std::wstring(modeTC) +
                          (useRegional ? L"，轉換地域用詞" : L"") +
+                         (engine->effectiveMacroLogic ? L"，巨集邏輯" : L"") +
                          (engine->jiebaDictMissing ? L"，結巴分詞(⚠️缺詞庫)" : L"") +
                          L" 轉換 [耗時 " + elapsedStr + L" 秒]";
             } else if (langId == 2052 || langId == 4100) {
                 status = L"ℹ️ 内容未包含需要变更的文本，未运行 " + std::wstring(modeSC) +
                          (useRegional ? L"，转换地域用词" : L"") +
+                         (engine->effectiveMacroLogic ? L"，宏逻辑" : L"") +
                          (engine->jiebaDictMissing ? L"，结巴分词(⚠️缺词库)" : L"") +
                          L" 转换 [耗时 " + elapsedStr + L" 秒]";
             } else {
@@ -1941,13 +2145,13 @@ void RunPluginConversion(HWND hwndView) {
             std::wstring cntStr = FormatInt64(totalReplaced);
             std::wstring thrStr = FormatInt64(threadCount);
             if (langId == 1028 || langId == 3076 || langId == 5124) {
-                status = L"✅ OpenCC Plugin 轉換完成 [" + std::wstring(modeTC) + L"，" + regTC + jiebaTC + extTC + customTC + compatTC +
+                status = L"✅ OpenCC Plugin 轉換完成 [" + std::wstring(modeTC) + L"，" + regTC + macroTC + jiebaTC + extTC + customTC + compatTC +
                          L"共取代 " + cntStr + L" 處，耗時 " + elapsedStr + L" 秒，" + thrStr + L" 執行緒]";
             } else if (langId == 2052 || langId == 4100) {
-                status = L"✅ OpenCC Plugin 转换完成 [" + std::wstring(modeSC) + L"，" + regSC + jiebaSC + extSC + customSC + compatSC +
+                status = L"✅ OpenCC Plugin 转换完成 [" + std::wstring(modeSC) + L"，" + regSC + macroSC + jiebaSC + extSC + customSC + compatSC +
                          L"共替换 " + cntStr + L" 处，耗时 " + elapsedStr + L" 秒，" + thrStr + L" 线程]";
             } else {
-                status = L"✅ OpenCC Plugin completed [" + std::wstring(modeEN) + L", " + jiebaEN + extEN + customEN + compatEN +
+                status = L"✅ OpenCC Plugin completed [" + std::wstring(modeEN) + L", " + macroEN + jiebaEN + extEN + customEN + compatEN +
                          cntStr + L" replacements in " + elapsedStr + L"s, " + thrStr + L" threads]";
             }
         }
@@ -2064,9 +2268,10 @@ extern "C" LRESULT __stdcall PlugInProc(HWND hwnd, UINT nMsg, WPARAM wParam, LPA
         ctx.langId = QueryUiLangId(ctx.hwndEditor);
         ctx.normalizeCompat = LoadNormalizeCompatPref(ctx.hwndEditor);
         ctx.useCustomDict = LoadUseCustomDictPref(ctx.hwndEditor);
+        ctx.savedUseCustomDict = ctx.useCustomDict;
         ctx.useAllThreads = LoadUseAllThreadsPref(ctx.hwndEditor);
         ctx.capsSegmentDisplay = LoadCapsSegmentPref(ctx.hwndEditor);
-        ctx.alignOfficial = LoadAlignOfficialPref(ctx.hwndEditor);
+        ctx.conversionMode = LoadConversionModePref(ctx.hwndEditor);
 #ifdef OPENCC_MODE_T2S
         ctx.preferBigJieba = LoadPreferBigJiebaPref(ctx.hwndEditor);
         ctx.enableExtChars = LoadEnableExtPref(ctx.hwndEditor);

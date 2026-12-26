@@ -8,7 +8,8 @@
 //     with optional dictionary/CJK_Compatibility_Ideographs.txt override
 //   - Official standard Jieba segmentation (pure cppjieba log(freq/sum),
 //     median_weight default for user.dict.utf8, 4-state HMM Viterbi)
-//   - ZERO custom ContextLogic / PhraseLogic / Vision rules
+//   - Optional Macro Logic mode (Mode 2): ContextLogic / PhraseLogic / VisionLogic
+//     + built-in Macro Block B/E ported from BoostCVT_Core.hpp
 //   - Portable Win32 CreateThread (MSVC + MinGW-w64) / Linux std::thread
 // ============================================================================
 #pragma once
@@ -527,8 +528,9 @@ struct TrieNode {
     uint64_t fastMask1 = 0;
     uint64_t fastMask2 = 0;
     double logFreq = -18.0;
+    double macroJiebaScore = -18.0;
     bool isJiebaWord = false;
-    uint8_t segFlags = 0; // 0x01=SEG_WORD, 0x02=CROSS_CHECK, 0x04=SEG_PREFIX
+    uint16_t segFlags = 0; // 0x01..0x40 OpenCC flags, 0x0100..0x0800 Macro Logic flags
 
     // Inline compact child storage: 0 -> 1 -> 4 -> open-addressed hash table
     uint8_t mode = 0; // 0=empty, 1=single, 2=small4, 3=hash
@@ -744,6 +746,228 @@ struct HmmModel {
 };
 
 // ============================================================================
+// 4b. Macro Logic Rule Extractor & Data Structures (ported from BoostCVT_Core.hpp)
+// ============================================================================
+class JseeStructureExtractor {
+public:
+    explicit JseeStructureExtractor(const std::u16string& text) : src_(text) {
+        IndexConstants();
+    }
+
+    bool TryGetConstString(const std::u16string& name, std::u16string& value) const {
+        auto it = values_.find(name);
+        if (it == values_.end()) return false;
+        size_t p = it->second;
+        if (p >= src_.size() || (src_[p] != u'"' && src_[p] != u'\'')) return false;
+        size_t end = SkipQuoted(p);
+        if (end <= p + 1 || src_[end - 1] != src_[p]) return false;
+        value = src_.substr(p + 1, end - p - 2);
+        return true;
+    }
+
+    bool TryGetConstObjectBody(const std::u16string& name, std::u16string& body) const {
+        auto it = values_.find(name);
+        if (it == values_.end()) return false;
+        size_t p = it->second;
+        if (p >= src_.size() || src_[p] != u'{') return false;
+        size_t end = MatchPair(p, u'{', u'}');
+        if (end == std::u16string::npos) return false;
+        body = src_.substr(p + 1, end - p - 1);
+        return true;
+    }
+
+    bool TryGetConstSetBody(const std::u16string& name, std::u16string& body) const {
+        auto it = values_.find(name);
+        if (it == values_.end()) return false;
+        size_t p = it->second;
+        if (p + 3 > src_.size() || src_.compare(p, 3, u"new") != 0) return false;
+        p = SkipTrivia(p + 3);
+        if (p + 3 > src_.size() || src_.compare(p, 3, u"Set") != 0) return false;
+        p = SkipTrivia(p + 3);
+        if (p >= src_.size() || src_[p] != u'(') return false;
+        p = SkipTrivia(p + 1);
+        if (p >= src_.size() || src_[p] != u'[') return false;
+        size_t end = MatchPair(p, u'[', u']');
+        if (end == std::u16string::npos) return false;
+        body = src_.substr(p + 1, end - p - 1);
+        return true;
+    }
+
+private:
+    const std::u16string& src_;
+    std::unordered_map<std::u16string, size_t> values_;
+
+    static bool IsIdStart(char16_t c) {
+        return (c >= u'A' && c <= u'Z') || (c >= u'a' && c <= u'z') || c == u'_' || c == u'$';
+    }
+    static bool IsIdChar(char16_t c) {
+        return IsIdStart(c) || (c >= u'0' && c <= u'9');
+    }
+
+    size_t SkipQuoted(size_t p) const {
+        char16_t quote = src_[p++];
+        size_t len = src_.size();
+        bool escaped = false;
+        while (p < len) {
+            char16_t c = src_[p++];
+            if (escaped) escaped = false;
+            else if (c == u'\\') escaped = true;
+            else if (c == quote) return p;
+        }
+        return len;
+    }
+
+    size_t SkipTrivia(size_t p) const {
+        size_t len = src_.size();
+        while (p < len) {
+            if (IsWs(src_[p])) { ++p; continue; }
+            if (p + 1 < len && src_[p] == u'/') {
+                if (src_[p + 1] == u'/') {
+                    p += 2;
+                    while (p < len && src_[p] != u'\r' && src_[p] != u'\n') ++p;
+                    continue;
+                }
+                if (src_[p + 1] == u'*') {
+                    p += 2;
+                    while (p + 1 < len && !(src_[p] == u'*' && src_[p + 1] == u'/')) ++p;
+                    if (p + 1 < len) p += 2;
+                    continue;
+                }
+            }
+            break;
+        }
+        return p;
+    }
+
+    size_t MatchPair(size_t open, char16_t left, char16_t right) const {
+        size_t len = src_.size();
+        if (open >= len || src_[open] != left) return std::u16string::npos;
+        int depth = 0;
+        for (size_t p = open; p < len; ++p) {
+            char16_t c = src_[p];
+            if (c == u'"' || c == u'\'' || c == u'`') {
+                size_t endQ = SkipQuoted(p);
+                p = (endQ > 0) ? (endQ - 1) : len;
+                continue;
+            }
+            if (p + 1 < len && c == u'/' && src_[p + 1] == u'/') {
+                p += 2;
+                while (p < len && src_[p] != u'\r' && src_[p] != u'\n') ++p;
+                continue;
+            }
+            if (p + 1 < len && c == u'/' && src_[p + 1] == u'*') {
+                p += 2;
+                while (p + 1 < len && !(src_[p] == u'*' && src_[p + 1] == u'/')) ++p;
+                if (p + 1 < len) ++p;
+                continue;
+            }
+            if (c == left) ++depth;
+            else if (c == right && --depth == 0) return p;
+        }
+        return std::u16string::npos;
+    }
+
+    void IndexConstants() {
+        size_t p = 0, len = src_.size();
+        while (p < len) {
+            char16_t c = src_[p];
+            if (c == u'"' || c == u'\'' || c == u'`') { p = SkipQuoted(p); continue; }
+            if (p + 1 < len && c == u'/' && src_[p + 1] == u'/') {
+                p += 2;
+                while (p < len && src_[p] != u'\r' && src_[p] != u'\n') ++p;
+                continue;
+            }
+            if (p + 1 < len && c == u'/' && src_[p + 1] == u'*') {
+                p += 2;
+                while (p + 1 < len && !(src_[p] == u'*' && src_[p + 1] == u'/')) ++p;
+                if (p + 1 < len) p += 2;
+                continue;
+            }
+            if (!IsIdStart(c)) { ++p; continue; }
+            size_t tokStart = p++;
+            while (p < len && IsIdChar(src_[p])) ++p;
+            if (p - tokStart != 5 || src_.compare(tokStart, 5, u"const") != 0) continue;
+
+            p = SkipTrivia(p);
+            if (p >= len || !IsIdStart(src_[p])) continue;
+            size_t nameStart = p++;
+            while (p < len && IsIdChar(src_[p])) ++p;
+            std::u16string name = src_.substr(nameStart, p - nameStart);
+            p = SkipTrivia(p);
+            if (p >= len || src_[p] != u'=') continue;
+            p = SkipTrivia(p + 1);
+            if (p < len && values_.find(name) == values_.end()) {
+                values_.emplace(std::move(name), p);
+            }
+        }
+    }
+};
+
+struct ContextCondition {
+    int offset = 0;
+    bool isExclude = false;
+    bool isSn2 = false;
+    bool isSingleChar = false;
+    char16_t singleChar = 0;
+    uint64_t mask1 = 0;
+    uint64_t mask2 = 0;
+    std::u16string charSet;
+    std::vector<uint32_t> hashTable;
+    uint32_t hashMask = 0;
+
+    void Compile() {
+        if (isSn2 || charSet.empty()) return;
+        if (charSet.size() == 1) {
+            isSingleChar = true;
+            singleChar = charSet[0];
+            mask1 = 1ULL << (singleChar & 63);
+            mask2 = 1ULL << ((singleChar >> 6) & 63);
+            return;
+        }
+        uint64_t m1 = 0, m2 = 0;
+        for (char16_t ch : charSet) {
+            m1 |= 1ULL << (ch & 63);
+            m2 |= 1ULL << ((ch >> 6) & 63);
+        }
+        mask1 = m1;
+        mask2 = m2;
+        if (charSet.size() > 8) {
+            size_t sz = 16;
+            size_t minSz = charSet.size() * 2;
+            while (sz < minSz) sz <<= 1;
+            hashTable.assign(sz, 0);
+            hashMask = static_cast<uint32_t>(sz - 1);
+            for (char16_t ch : charSet) {
+                uint32_t val = static_cast<uint32_t>(ch) + 1;
+                uint32_t slot = (static_cast<uint32_t>(ch) ^ (static_cast<uint32_t>(ch) >> 6)) & hashMask;
+                while (hashTable[slot] != 0 && hashTable[slot] != val) {
+                    slot = (slot + 1) & hashMask;
+                }
+                hashTable[slot] = val;
+            }
+        }
+    }
+};
+
+struct ContextRule {
+    std::vector<ContextCondition> conds;
+    std::u16string target;
+};
+
+struct PhraseRule {
+    std::u16string key;
+    std::u16string target;
+    std::vector<std::u16string> leftAtInc, leftContainsInc;
+    std::vector<std::u16string> leftAtExc, leftContainsExc;
+    std::vector<std::u16string> rightAtInc, rightContainsInc;
+    std::vector<std::u16string> rightAtExc, rightContainsExc;
+    int includeRuleCount = 0;
+    int windowSize = 6;
+    int punctMode = 1; // 1 = cross barriers, 0 = stop at barriers
+    int lenThreshold = 4;
+};
+
+// ============================================================================
 // 5. Engine Inputs & Config
 // ============================================================================
 struct BuiltinDicts {
@@ -763,6 +987,14 @@ struct BuiltinDicts {
     size_t twPhrasesLen = 0;
     const char* twPhrasesRev = "";         // T2S -> TWPhrasesRev.txt (for Shift / tw2sp)
     size_t twPhrasesRevLen = 0;
+    const char* macroLogic = "";           // S2T/T2S -> Macro_*_Logic.txt (for Macro Logic mode)
+    size_t macroLogicLen = 0;
+    const char* macroBlockB = "";          // S2T -> Macro_S2T_BlockB.txt (incl. 卷积->捲積)
+    size_t macroBlockBLen = 0;
+    const char* macroBlockE = "";          // S2T/T2S -> Macro_*_BlockE.txt
+    size_t macroBlockELen = 0;
+    const char* macroTwpBlockB = "";       // S2T -> Macro_S2TWP_BlockB.txt (銀行內存)
+    size_t macroTwpBlockBLen = 0;
 };
 
 struct EngineConfig {
@@ -774,9 +1006,9 @@ struct EngineConfig {
     bool preferBigJieba = false;  // T2S Properties checkbox (default false = jieba.dict.utf8 first; true = dict.txt.big first)
     bool charactersExt = false;   // handle # @tofu-risk: candidates in TSCharacters.txt (official default: false)
     bool normalizeCompat = true;  // CJK Compatibility Ideographs normalization (official default: true)
-    bool alignOfficial = true;    // Properties checkbox (default true): replicate official OpenCC
-                                  // behaviour incl. its Jieba punctuation/HMM quirks and the
-                                  // two-stage protection-phrase priority (derived-key guard)
+    bool alignOfficial = true;    // Mode 0 (default): replicate official OpenCC behaviour
+    bool macroLogic = false;      // Mode 2: enable Macro ContextLogic/PhraseLogic/VisionLogic + built-in B/E
+                                  //         (implies alignOfficial = false and built-in B/E enabled)
     int threadCount = 4;
     std::u16string dictDir;
     uint64_t dllMtime = 0;
@@ -792,6 +1024,7 @@ struct EngineConfig {
                ((isT2S && charactersExt) ? "|E1" : "|E0") +
                (normalizeCompat ? "|C1" : "|C0") +
                (alignOfficial ? "|O1" : "|O0") +
+               (macroLogic ? "|M1" : "|M0") +
                "|" + Utf16ToUtf8(dictDir.data(), dictDir.size());
     }
 };
@@ -837,6 +1070,7 @@ public:
     bool effectiveTwVariants = false;
     bool effectiveTwPhrases = false;
     bool effectiveCustomDict = false;
+    bool effectiveMacroLogic = false;
     size_t twoStageRiskWords = 0;
     std::vector<std::pair<std::u16string, uint64_t>> watchedFiles;
 
@@ -863,6 +1097,27 @@ public:
 
     bool Build(const EngineConfig& inCfg, std::string& outError) {
         cfg_ = inCfg;
+        if (cfg_.macroLogic) {
+            // Mode 2 (Macro Logic) runs on the non-aligned Plugin Standard base
+            // so none of the 4 official-align quirks fire.
+            cfg_.alignOfficial = false;
+        }
+        effectiveMacroLogic = cfg_.macroLogic;
+        macroCtxEnabled_ = false;
+        macroCtxLogicEnabled_ = false;
+        macroVisionEnabled_ = false;
+        hasVisionAnchors_ = false;
+        contextRules_.clear();
+        hasContextLogic_.clear();
+        sn2Set_.clear();
+        sn2FirstMask1_ = 0;
+        sn2FirstMask2_ = 0;
+        phraseRules_.clear();
+        hasPhraseLogicStart_.clear();
+        maxPhraseThreshold_.clear();
+        isBarrierSymbol_.clear();
+        isAnchorStart_.clear();
+
         watchedFiles.clear();
         dictFormatErrorFile.clear();
         jiebaDictMissing = false;
@@ -980,11 +1235,24 @@ public:
             ? loadOfficial(u"TWPhrasesRev.txt", cfg_.builtin.twPhrasesRev, cfg_.builtin.twPhrasesRevLen)
             : u"";
 
-        const std::u16string rawPhraseExp = loadCustom(
+        const std::u16string rawExtPhraseExp = loadCustom(
             cfg_.isT2S ? u"T2SrawPhraseExpandedData.txt" : u"S2TrawPhraseExpandedData.txt");
-        const std::u16string rawException = loadCustom(
+        const std::u16string rawExtException = loadCustom(
             cfg_.isT2S ? u"T2SrawExceptionData.txt" : u"S2TrawExceptionData.txt");
-        effectiveCustomDict = (cfg_.useCustomDict && (!rawPhraseExp.empty() || !rawException.empty()));
+        effectiveCustomDict = (cfg_.useCustomDict && (!rawExtPhraseExp.empty() || !rawExtException.empty()));
+
+        std::u16string rawPhraseExp = rawExtPhraseExp;
+        std::u16string rawException = rawExtException;
+        if (cfg_.macroLogic) {
+            if (cfg_.builtin.macroBlockB && cfg_.builtin.macroBlockBLen > 0) {
+                if (!rawPhraseExp.empty()) rawPhraseExp.push_back(u'\n');
+                rawPhraseExp += Utf8ToUtf16(cfg_.builtin.macroBlockB, cfg_.builtin.macroBlockBLen);
+            }
+            if (cfg_.builtin.macroBlockE && cfg_.builtin.macroBlockELen > 0) {
+                if (!rawException.empty()) rawException.push_back(u'\n');
+                rawException += Utf8ToUtf16(cfg_.builtin.macroBlockE, cfg_.builtin.macroBlockELen);
+            }
+        }
 
         // Any external dictionary that would take effect but is not valid
         // UTF-8 forbids the whole conversion (never fall back silently).
@@ -999,6 +1267,14 @@ public:
         std::unordered_map<std::u16string, std::u16string> exceptionMap;
         if (!rawException.empty()) {
             ParseSimpleDict(rawException, false, exceptionMap);
+            if (cfg_.macroLogic) {
+                // Mirror BoostCVT_Core.hpp: lock target spelling v -> v as well
+                // so already-Traditional protected words (e.g. 茶裏王) are preserved.
+                std::vector<std::u16string> lockVals;
+                lockVals.reserve(exceptionMap.size());
+                for (const auto& kv : exceptionMap) lockVals.push_back(kv.second);
+                for (const auto& v : lockVals) exceptionMap.emplace(v, v);
+            }
         }
 
         // 3. Build single-pass merged finalDict
@@ -1031,6 +1307,13 @@ public:
                 // Stage B: parse T -> TW variants (priority: TWPhrases > TWVariantsPhrases > TWVariants)
                 std::unordered_map<char16_t, std::u16string> twCharMap;
                 std::unordered_map<std::u16string, std::u16string> twPhraseMap;
+
+                if (cfg_.macroLogic && enableTwPhrases &&
+                    cfg_.builtin.macroTwpBlockB && cfg_.builtin.macroTwpBlockBLen > 0) {
+                    std::u16string rawMacroTwpB = Utf8ToUtf16(
+                        cfg_.builtin.macroTwpBlockB, cfg_.builtin.macroTwpBlockBLen);
+                    ParseBaseDict(rawMacroTwpB, false, twPhraseMap);
+                }
 
                 if (enableTwPhrases && !rawTwPhrases.empty()) {
                     std::unordered_map<std::u16string, std::u16string> twRegMap;
@@ -1436,6 +1719,24 @@ public:
 
         if (failOnFormatError(outError)) return false;
 
+        // 4b. Macro Logic (Mode 2): extract ContextLogicAnchors early and suppress them
+        //     from finalDict (matching BoostCVT_Core.hpp parseMainData) so single-char
+        //     ContextLogic rules evaluate dynamically instead of rigid phrase mappings.
+        std::unordered_set<std::u16string> macroVisionAnchors;
+        std::unordered_set<std::u16string> macroVisionVocabs;
+        std::unordered_set<std::u16string> macroCtxAnchors;
+        std::u16string rawMacroLogic;
+        if (cfg_.macroLogic && cfg_.builtin.macroLogic && cfg_.builtin.macroLogicLen > 0) {
+            rawMacroLogic = Utf8ToUtf16(cfg_.builtin.macroLogic, cfg_.builtin.macroLogicLen);
+            JseeStructureExtractor extractor(rawMacroLogic);
+            ExtractMacroSet(extractor, u"VisionAnchors", macroVisionAnchors);
+            ExtractMacroSet(extractor, u"VisionVocabs", macroVisionVocabs);
+            ExtractMacroSet(extractor, u"ContextLogicAnchors", macroCtxAnchors);
+            for (const auto& ca : macroCtxAnchors) {
+                finalDict.erase(ca);
+            }
+        }
+
         // 5. Build main OpenCC Trie
         mainArena_.reset(new TrieArena());
         rootNodes_.assign(65536, nullptr);
@@ -1580,8 +1881,74 @@ public:
             }
         }
 
-        // 6. Build L2 flat table + L1 compact lookahead masks BEFORE injecting Jieba words!
+        // 5c. Macro Logic (Mode 2): compile ContextLogic / PhraseLogic rules
+        //     BEFORE BuildFlatTables() so every logic trigger char is kicked out of fastTable_.
+        if (cfg_.macroLogic && !rawMacroLogic.empty()) {
+            JseeStructureExtractor extractor(rawMacroLogic);
+
+            std::unordered_map<char16_t, char16_t> macroTwVarMap;
+            if (!cfg_.isT2S && !cfg_.isAlt && !rawTwVar.empty()) {
+                ParseCharMap1to1(rawTwVar, false, macroTwVarMap);
+            }
+            auto applyMacroTW = [&](const std::u16string& str) -> std::u16string {
+                if (macroTwVarMap.empty() || str.empty()) return str;
+                bool changed = false;
+                for (char16_t c : str) {
+                    if (macroTwVarMap.find(c) != macroTwVarMap.end()) { changed = true; break; }
+                }
+                if (!changed) return str;
+                std::u16string res = str;
+                for (char16_t& c : res) {
+                    auto it = macroTwVarMap.find(c);
+                    if (it != macroTwVarMap.end()) c = it->second;
+                }
+                return res;
+            };
+
+            contextRules_.assign(65536, {});
+            hasContextLogic_.assign(65536, 0);
+            bool hasCompiledCtx = false;
+            CompileContextLogic(extractor, applyMacroTW, hasCompiledCtx);
+
+            phraseRules_.assign(65536, {});
+            hasPhraseLogicStart_.assign(65536, 0);
+            maxPhraseThreshold_.assign(65536, 0);
+            isBarrierSymbol_.assign(65536, 0);
+            LoadPhraseLogic(extractor, applyMacroTW);
+
+            macroCtxEnabled_ = true;
+            macroCtxLogicEnabled_ = hasCompiledCtx;
+            hasVisionAnchors_ = !macroVisionAnchors.empty();
+            macroVisionEnabled_ = (!cfg_.isT2S && hasVisionAnchors_);
+        }
+
+        // 6. Build L2 flat table + L1 compact lookahead masks BEFORE injecting Jieba/anchor words!
         BuildFlatTables();
+
+        // 6b. Inject Macro Vision / Context anchor markers into Trie AFTER BuildFlatTables()
+        //     without setting valuePtr/valueLen so they never pollute OpenCC conversions or masks.
+        if (cfg_.macroLogic &&
+            (!macroVisionAnchors.empty() || !macroVisionVocabs.empty() || !macroCtxAnchors.empty())) {
+            isAnchorStart_.assign(65536, 0);
+            for (const auto& s : macroVisionAnchors) {
+                if (!s.empty()) {
+                    isAnchorStart_[s[0]] = 1;
+                    AddAnchorFlag(s, VISION_ANCHOR_BIT);
+                }
+            }
+            for (const auto& s : macroVisionVocabs) {
+                if (!s.empty()) {
+                    isAnchorStart_[s[0]] = 1;
+                    AddAnchorFlag(s, VISION_VOCAB_BIT);
+                }
+            }
+            for (const auto& s : macroCtxAnchors) {
+                if (!s.empty()) {
+                    isAnchorStart_[s[0]] = 1;
+                    AddAnchorFlag(s, CTX_ANCHOR_BIT);
+                }
+            }
+        }
 
         // 7. Load official standard cppjieba dictionary + UserDict + HMM (if active)
         if (effectiveJieba) {
@@ -1599,6 +1966,9 @@ public:
                 if (!node || !node->isJiebaWord) {
                     AddJiebaWord(kv.first.data(), kv.first.size(), jiebaMinWeight_);
                 }
+            }
+            if (cfg_.macroLogic) {
+                PrecomputeMacroJiebaScores();
             }
         }
 
@@ -1764,9 +2134,9 @@ public:
                 int64_t localCount = 0;
                 bool useOverflow = false;
                 if (!effectiveJieba) {
-                    ConvertChunkFMM(inputBuf, sOff, cLen, dstBase + sOff, ws, localCount, useOverflow);
+                    ConvertChunkFMM(inputBuf, totalLen, sOff, cLen, dstBase + sOff, ws, localCount, useOverflow);
                 } else {
-                    ConvertChunkJieba(inputBuf, sOff, cLen, dstBase + sOff, ws, localCount, useOverflow);
+                    ConvertChunkJieba(inputBuf, totalLen, sOff, cLen, dstBase + sOff, ws, localCount, useOverflow);
                 }
                 chunkCounts[t] = localCount;
                 if (useOverflow) {
@@ -1870,12 +2240,13 @@ public:
                     TrieNode* highNode = roots[fc];
                     TrieNode* pairNode = highNode ? highNode->FindChild(lc) : nullptr;
                     if (!pairNode) {
-                        routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 2];
+                        routeScore[idx] = (cfg_.macroLogic ? -18.0 : jiebaMinWeight_) + routeScore[idx + 2];
                         routeLen[idx] = 2;
                         routeNode[idx] = nullptr;
                         continue;
                     }
-                    double singleW = pairNode->isJiebaWord ? pairNode->logFreq : jiebaMinWeight_;
+                    double singleW = cfg_.macroLogic ? pairNode->macroJiebaScore
+                        : (pairNode->isJiebaWord ? pairNode->logFreq : jiebaMinWeight_);
                     double bestScore = singleW + routeScore[idx + 2];
                     uint16_t bestLen = 2;
                     TrieNode* bestNode = pairNode;
@@ -1889,8 +2260,9 @@ public:
                             TrieNode* nxt = curr->FindChild(nc);
                             if (!nxt) break;
                             curr = nxt;
-                            if (curr->isJiebaWord) {
-                                double sc = curr->logFreq + routeScore[j + 1];
+                            bool isValid = cfg_.macroLogic ? ((curr->segFlags & MACRO_VALID_WORD_BIT) != 0) : curr->isJiebaWord;
+                            if (isValid) {
+                                double sc = (cfg_.macroLogic ? curr->macroJiebaScore : curr->logFreq) + routeScore[j + 1];
                                 if (sc > bestScore) {
                                     bestScore = sc;
                                     bestLen = static_cast<uint16_t>(j + 1 - idx);
@@ -1908,12 +2280,13 @@ public:
             }
             TrieNode* node = roots[fc];
             if (!node) {
-                routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 1];
+                routeScore[idx] = (cfg_.macroLogic ? -18.0 : jiebaMinWeight_) + routeScore[idx + 1];
                 routeLen[idx] = 1;
                 routeNode[idx] = nullptr;
                 continue;
             }
-            double singleW = node->isJiebaWord ? node->logFreq : jiebaMinWeight_;
+            double singleW = cfg_.macroLogic ? node->macroJiebaScore
+                : (node->isJiebaWord ? node->logFreq : jiebaMinWeight_);
             double bestScore = singleW + routeScore[idx + 1];
             uint16_t bestLen = 1;
             TrieNode* bestNode = node;
@@ -1927,8 +2300,9 @@ public:
                     TrieNode* nxt = curr->FindChild(nc);
                     if (!nxt) break;
                     curr = nxt;
-                    if (curr->isJiebaWord) {
-                        double sc = curr->logFreq + routeScore[j + 1];
+                    bool isValid = cfg_.macroLogic ? ((curr->segFlags & MACRO_VALID_WORD_BIT) != 0) : curr->isJiebaWord;
+                    if (isValid) {
+                        double sc = (cfg_.macroLogic ? curr->macroJiebaScore : curr->logFreq) + routeScore[j + 1];
                         if (sc > bestScore) {
                             bestScore = sc;
                             bestLen = static_cast<uint16_t>(j + 1 - idx);
@@ -1967,7 +2341,7 @@ public:
                             ++runeCount;
                         } else break;
                     }
-                    if (runeCount > 1) {
+                    if (runeCount > 1 && (!cfg_.macroLogic || runeCount <= 50)) {
                         RunViterbi(hmm_.get(), ws, localInput, ptr, endPtr - ptr, hasAstral);
                     }
                     ptr = endPtr;
@@ -2030,13 +2404,627 @@ private:
     std::unique_ptr<TrieArena> protectArena_;
     std::vector<TrieNode*> protectRoots_;
 
-    static constexpr uint8_t SEG_WORD_BIT    = 0x01;
-    static constexpr uint8_t CROSS_CHECK_BIT = 0x02;
-    static constexpr uint8_t SEG_PREFIX_BIT  = 0x04;
-    static constexpr uint8_t DERIVED_KEY_BIT = 0x08;
-    static constexpr uint8_t PROTECT_WORD_BIT   = 0x10;
-    static constexpr uint8_t PROTECT_PREFIX_BIT = 0x20;
-    static constexpr uint8_t TWO_STAGE_RISK_BIT = 0x40;
+    static constexpr uint16_t SEG_WORD_BIT         = 0x0001;
+    static constexpr uint16_t CROSS_CHECK_BIT      = 0x0002;
+    static constexpr uint16_t SEG_PREFIX_BIT       = 0x0004;
+    static constexpr uint16_t DERIVED_KEY_BIT      = 0x0008;
+    static constexpr uint16_t PROTECT_WORD_BIT     = 0x0010;
+    static constexpr uint16_t PROTECT_PREFIX_BIT   = 0x0020;
+    static constexpr uint16_t TWO_STAGE_RISK_BIT   = 0x0040;
+    static constexpr uint16_t VISION_ANCHOR_BIT    = 0x0100;
+    static constexpr uint16_t VISION_VOCAB_BIT     = 0x0200;
+    static constexpr uint16_t CTX_ANCHOR_BIT       = 0x0400;
+    static constexpr uint16_t MACRO_VALID_WORD_BIT = 0x0800;
+
+    // Macro Logic (Mode 2) runtime state
+    bool macroCtxEnabled_ = false;
+    bool macroCtxLogicEnabled_ = false;
+    bool macroVisionEnabled_ = false;
+    bool hasVisionAnchors_ = false;
+    std::vector<std::vector<ContextRule>> contextRules_;
+    std::vector<uint8_t> hasContextLogic_;
+    std::unordered_set<uint32_t> sn2Set_;
+    uint64_t sn2FirstMask1_ = 0;
+    uint64_t sn2FirstMask2_ = 0;
+    std::vector<std::vector<PhraseRule>> phraseRules_;
+    std::vector<uint8_t> hasPhraseLogicStart_;
+    std::vector<int> maxPhraseThreshold_;
+    std::vector<uint8_t> isBarrierSymbol_;
+    std::vector<uint8_t> isAnchorStart_;
+
+    static void SplitSpacesU16(const std::u16string& s, size_t start, size_t end,
+                               std::vector<std::u16string>& out) {
+        out.clear();
+        size_t p = start;
+        while (p < end) {
+            while (p < end && IsWs(s[p])) ++p;
+            if (p >= end) break;
+            size_t tokStart = p;
+            while (p < end && !IsWs(s[p])) ++p;
+            out.push_back(s.substr(tokStart, p - tokStart));
+        }
+    }
+
+    static bool ParseAsciiIntU16(const std::u16string& s, int& outVal) {
+        std::u16string t = TrimUtf16(s);
+        if (t.empty()) return false;
+        size_t p = 0;
+        bool neg = false;
+        if (t[p] == u'-') { neg = true; ++p; }
+        else if (t[p] == u'+') { ++p; }
+        if (p >= t.size()) return false;
+        int64_t val = 0;
+        for (; p < t.size(); ++p) {
+            if (t[p] < u'0' || t[p] > u'9') return false;
+            val = val * 10 + (t[p] - u'0');
+        }
+        outVal = static_cast<int>(neg ? -val : val);
+        return true;
+    }
+
+    static void ReplaceAllU16(std::u16string& s, const std::u16string& from, const std::u16string& to) {
+        if (from.empty()) return;
+        size_t pos = 0;
+        while ((pos = s.find(from, pos)) != std::u16string::npos) {
+            s.replace(pos, from.size(), to);
+            pos += to.size();
+        }
+    }
+
+    static void ExtractMacroSet(const JseeStructureExtractor& extractor, const std::u16string& name,
+                                std::unordered_set<std::u16string>& out) {
+        std::u16string body;
+        if (!extractor.TryGetConstSetBody(name, body)) return;
+        size_t p = 0, len = body.size();
+        while (p < len) {
+            char16_t c = body[p];
+            if (c == u'"' || c == u'\'') {
+                char16_t q = c;
+                size_t start = ++p;
+                while (p < len && body[p] != q) ++p;
+                if (p > start) out.insert(body.substr(start, p - start));
+                if (p < len) ++p;
+            } else {
+                ++p;
+            }
+        }
+    }
+
+    void CompileContextLogic(const JseeStructureExtractor& extractor,
+                             const std::function<std::u16string(const std::u16string&)>& applyTWVariants,
+                             bool& outHasCompiled) {
+        outHasCompiled = false;
+        std::u16string mVal, sn2Val, ctxBody;
+        extractor.TryGetConstString(u"m", mVal);
+        extractor.TryGetConstString(u"sn2", sn2Val);
+        if (!sn2Val.empty()) {
+            size_t p = 0, len = sn2Val.size();
+            while (p < len) {
+                size_t bar = sn2Val.find(u'|', p);
+                if (bar == std::u16string::npos) bar = len;
+                if (bar - p == 2) {
+                    char16_t c0 = sn2Val[p], c1 = sn2Val[p + 1];
+                    sn2Set_.insert((static_cast<uint32_t>(c0) << 16) | static_cast<uint32_t>(c1));
+                    sn2FirstMask1_ |= 1ULL << (c0 & 63);
+                    sn2FirstMask2_ |= 1ULL << ((c0 >> 6) & 63);
+                }
+                p = (bar < len) ? (bar + 1) : len;
+            }
+        }
+        if (!extractor.TryGetConstObjectBody(u"ContextLogicData", ctxBody)) return;
+
+        size_t p = 0, len = ctxBody.size();
+        while (p < len) {
+            while (p < len && (IsWs(ctxBody[p]) || ctxBody[p] == u',')) ++p;
+            if (p >= len) break;
+            if (p + 1 < len && ctxBody[p] == u'/' && ctxBody[p + 1] == u'/') {
+                while (p < len && ctxBody[p] != u'\n') ++p;
+                continue;
+            }
+            if (p + 1 < len && ctxBody[p] == u'/' && ctxBody[p + 1] == u'*') {
+                p += 2;
+                while (p + 1 < len && !(ctxBody[p] == u'*' && ctxBody[p + 1] == u'/')) ++p;
+                if (p + 1 < len) p += 2;
+                continue;
+            }
+
+            std::u16string idStr;
+            if (ctxBody[p] == u'"' || ctxBody[p] == u'\'') {
+                char16_t q = ctxBody[p++];
+                size_t s = p;
+                while (p < len && ctxBody[p] != q) ++p;
+                idStr = ctxBody.substr(s, p - s);
+                if (p < len) ++p;
+            } else {
+                size_t s = p;
+                while (p < len && !IsWs(ctxBody[p]) && ctxBody[p] != u':') ++p;
+                idStr = ctxBody.substr(s, p - s);
+            }
+
+            while (p < len && IsWs(ctxBody[p])) ++p;
+            if (p >= len || ctxBody[p] != u':') { ++p; continue; }
+            ++p;
+            while (p < len && IsWs(ctxBody[p])) ++p;
+            if (p >= len || ctxBody[p] != u'[') continue;
+            ++p;
+
+            char16_t anchorChar = 0;
+            if (idStr.size() > 2 && idStr[0] == u'0' && (idStr[1] == u'x' || idStr[1] == u'X')) {
+                uint32_t hexv = 0;
+                for (size_t hi = 2; hi < idStr.size(); ++hi) {
+                    char16_t hc = idStr[hi];
+                    hexv <<= 4;
+                    if (hc >= u'0' && hc <= u'9') hexv |= static_cast<uint32_t>(hc - u'0');
+                    else if (hc >= u'A' && hc <= u'F') hexv |= static_cast<uint32_t>(hc - u'A' + 10);
+                    else if (hc >= u'a' && hc <= u'f') hexv |= static_cast<uint32_t>(hc - u'a' + 10);
+                }
+                anchorChar = static_cast<char16_t>(hexv);
+            } else if (!idStr.empty()) {
+                anchorChar = idStr[0];
+            }
+
+            std::vector<ContextRule> orderedRules;
+            while (p < len && ctxBody[p] != u']') {
+                if (p + 1 < len && ctxBody[p] == u'/' && ctxBody[p + 1] == u'/') {
+                    while (p < len && ctxBody[p] != u'\n') ++p;
+                    continue;
+                }
+                if (ctxBody[p] == u'"' || ctxBody[p] == u'\'') {
+                    char16_t q = ctxBody[p++];
+                    size_t rs = p;
+                    while (p < len && ctxBody[p] != q) ++p;
+                    std::u16string line = TrimUtf16(ctxBody.substr(rs, p - rs));
+                    if (p < len) ++p;
+
+                    size_t arrow = line.find(u"=>");
+                    if (arrow == std::u16string::npos) continue;
+                    std::u16string condPart = TrimUtf16(line.substr(0, arrow));
+                    std::u16string targetPart = TrimUtf16(line.substr(arrow + 2));
+
+                    ContextRule rule;
+                    rule.target = applyTWVariants(targetPart);
+                    if (condPart.size() >= 7 && condPart.compare(0, 7, u"default") == 0) {
+                        orderedRules.push_back(std::move(rule));
+                        continue;
+                    }
+
+                    std::vector<std::u16string> tokens;
+                    SplitSpacesU16(condPart, 0, condPart.size(), tokens);
+                    for (auto& temp : tokens) {
+                        ContextCondition cond;
+                        if (!temp.empty() && temp[0] == u'!') {
+                            cond.isExclude = true;
+                            temp.erase(temp.begin());
+                        }
+                        size_t colon = temp.find(u':');
+                        if (colon == std::u16string::npos) continue;
+                        std::u16string offStr = TrimUtf16(temp.substr(0, colon));
+                        cond.charSet = TrimUtf16(temp.substr(colon + 1));
+                        ParseAsciiIntU16(offStr, cond.offset);
+                        if (cond.charSet == u"@sn2") {
+                            cond.isSn2 = true;
+                        } else {
+                            ReplaceAllU16(cond.charSet, u"@m", mVal);
+                            ReplaceAllU16(cond.charSet, u"@s", u" \r\n");
+                        }
+                        cond.Compile();
+                        rule.conds.push_back(std::move(cond));
+                    }
+
+                    if (rule.conds.size() > 1) {
+                        std::sort(rule.conds.begin(), rule.conds.end(), [](const ContextCondition& a, const ContextCondition& b) {
+                            if (a.isExclude != b.isExclude) return !a.isExclude;
+                            size_t la = a.isSn2 ? 100 : a.charSet.size();
+                            size_t lb = b.isSn2 ? 100 : b.charSet.size();
+                            return la < lb;
+                        });
+                    }
+                    orderedRules.push_back(std::move(rule));
+                } else {
+                    ++p;
+                }
+            }
+            if (p < len && ctxBody[p] == u']') ++p;
+
+            if (!orderedRules.empty() && anchorChar != 0) {
+                contextRules_[anchorChar] = std::move(orderedRules);
+                hasContextLogic_[anchorChar] = 1;
+                outHasCompiled = true;
+            }
+        }
+    }
+
+    void LoadPhraseLogic(const JseeStructureExtractor& extractor,
+                         const std::function<std::u16string(const std::u16string&)>& applyTWVariants) {
+        const std::u16string barriers = u"\u3002.\uFF0C,\uFF01!\uFF1F?\uFF1B;\u2026\n\r";
+        for (char16_t b : barriers) isBarrierSymbol_[b] = 1;
+
+        std::u16string body;
+        if (!extractor.TryGetConstObjectBody(u"PhraseLogic", body)) return;
+
+        size_t p = 0, len = body.size();
+        while (p < len) {
+            while (p < len && (IsWs(body[p]) || body[p] == u',')) ++p;
+            if (p >= len) break;
+            if (p + 1 < len && body[p] == u'/' && body[p + 1] == u'/') {
+                while (p < len && body[p] != u'\n') ++p;
+                continue;
+            }
+            if (p + 1 < len && body[p] == u'/' && body[p + 1] == u'*') {
+                p += 2;
+                while (p + 1 < len && !(body[p] == u'*' && body[p + 1] == u'/')) ++p;
+                if (p + 1 < len) p += 2;
+                continue;
+            }
+            if (body[p] != u'"') { ++p; continue; }
+            size_t ks = ++p;
+            while (p < len && body[p] != u'"') ++p;
+            std::u16string k = body.substr(ks, p - ks);
+            if (p < len) ++p;
+
+            while (p < len && IsWs(body[p])) ++p;
+            if (p >= len || body[p] != u':') continue;
+            ++p;
+            while (p < len && IsWs(body[p])) ++p;
+            if (p >= len || body[p] != u'"') continue;
+            size_t vs = ++p;
+            while (p < len && body[p] != u'"') ++p;
+            std::u16string v = body.substr(vs, p - vs);
+            if (p < len) ++p;
+
+            for (char16_t& ch : v) if (ch == u'\t') ch = u' ';
+
+            PhraseRule rule;
+            rule.key = k;
+            rule.windowSize = 6;
+            rule.punctMode = 1;
+            rule.lenThreshold = 4;
+
+            // Parse optional trailing {w, p[, t]}
+            size_t lb = v.rfind(u'{');
+            size_t rb = (lb != std::u16string::npos) ? v.find(u'}', lb) : std::u16string::npos;
+            if (lb != std::u16string::npos && rb != std::u16string::npos) {
+                std::u16string inside = v.substr(lb + 1, rb - lb - 1);
+                std::vector<int> nums;
+                size_t ip = 0;
+                while (ip < inside.size()) {
+                    size_t cm = inside.find(u',', ip);
+                    if (cm == std::u16string::npos) cm = inside.size();
+                    int nv = 0;
+                    if (ParseAsciiIntU16(inside.substr(ip, cm - ip), nv)) nums.push_back(nv);
+                    ip = (cm < inside.size()) ? (cm + 1) : inside.size();
+                }
+                if (nums.size() >= 2 && nums[0] >= 1 && nums[0] <= 9 && (nums[1] == 0 || nums[1] == 1)) {
+                    rule.windowSize = nums[0];
+                    rule.punctMode = nums[1];
+                    if (nums.size() >= 3 && nums[2] >= 4 && nums[2] <= 9) rule.lenThreshold = nums[2];
+                    v = TrimUtf16(v.substr(0, lb));
+                }
+            }
+
+            // Parse: "note target [leftTags] [rightTags]" (preserve empty [] blocks!)
+            size_t b1Open = v.find(u'[');
+            std::u16string headPart = (b1Open == std::u16string::npos) ? v : v.substr(0, b1Open);
+            std::vector<std::u16string> headToks;
+            SplitSpacesU16(headPart, 0, headPart.size(), headToks);
+            std::u16string rawTarget = (headToks.size() > 1) ? headToks[1] : (headToks.empty() ? u"" : headToks[0]);
+            rule.target = rawTarget.empty() ? rawTarget : applyTWVariants(rawTarget);
+
+            auto parseTagBlock = [](const std::u16string& block,
+                                    std::vector<std::u16string>& atInc, std::vector<std::u16string>& ctInc,
+                                    std::vector<std::u16string>& atExc, std::vector<std::u16string>& ctExc) {
+                size_t tp = 0, tlen = block.size();
+                while (tp < tlen) {
+                    size_t bar = block.find(u'|', tp);
+                    if (bar == std::u16string::npos) bar = tlen;
+                    std::u16string tag = block.substr(tp, bar - tp);
+                    if (!tag.empty()) {
+                        bool isEx = (tag[0] == u'!');
+                        if (isEx) tag.erase(tag.begin());
+                        if (!tag.empty()) {
+                            bool isAt = (tag[0] == u'@');
+                            if (isAt) tag.erase(tag.begin());
+                            if (isEx) {
+                                if (isAt) atExc.push_back(std::move(tag));
+                                else ctExc.push_back(std::move(tag));
+                            } else {
+                                if (isAt) atInc.push_back(std::move(tag));
+                                else ctInc.push_back(std::move(tag));
+                            }
+                        }
+                    }
+                    tp = (bar < tlen) ? (bar + 1) : tlen;
+                }
+            };
+
+            if (b1Open != std::u16string::npos) {
+                size_t b1Close = v.find(u']', b1Open + 1);
+                if (b1Close != std::u16string::npos) {
+                    parseTagBlock(v.substr(b1Open + 1, b1Close - b1Open - 1),
+                                  rule.leftAtInc, rule.leftContainsInc, rule.leftAtExc, rule.leftContainsExc);
+                    size_t b2Open = v.find(u'[', b1Close + 1);
+                    if (b2Open != std::u16string::npos) {
+                        size_t b2Close = v.find(u']', b2Open + 1);
+                        if (b2Close != std::u16string::npos) {
+                            parseTagBlock(v.substr(b2Open + 1, b2Close - b2Open - 1),
+                                          rule.rightAtInc, rule.rightContainsInc, rule.rightAtExc, rule.rightContainsExc);
+                        }
+                    }
+                }
+            }
+
+            rule.includeRuleCount = static_cast<int>(rule.leftAtInc.size() + rule.leftContainsInc.size() +
+                                                     rule.rightAtInc.size() + rule.rightContainsInc.size());
+
+            if (!k.empty()) {
+                char16_t fc = k[0];
+                if (!hasPhraseLogicStart_[fc]) {
+                    hasPhraseLogicStart_[fc] = 1;
+                    maxPhraseThreshold_[fc] = 4;
+                }
+                if (rule.lenThreshold > maxPhraseThreshold_[fc]) maxPhraseThreshold_[fc] = rule.lenThreshold;
+                phraseRules_[fc].push_back(std::move(rule));
+            }
+        }
+    }
+
+    void AddAnchorFlag(const std::u16string& key, uint16_t flagBit) {
+        if (key.empty()) return;
+        char16_t fc = key[0];
+        TrieNode* node = rootNodes_[fc];
+        if (!node) {
+            node = mainArena_->AllocNode();
+            rootNodes_[fc] = node;
+        }
+        for (size_t i = 1; i < key.size(); ++i) {
+            node = mainArena_->GetOrAddChild(node, key[i]);
+        }
+        node->segFlags |= flagBit;
+    }
+
+    static void PrepareMacroNodeScoreRec(TrieNode* node, int wordLen, double rootPenalty) {
+        double wf = node->isJiebaWord ? node->logFreq : -18.0;
+        if (node->isJiebaWord || node->HasValue()) node->segFlags |= MACRO_VALID_WORD_BIT;
+
+        double dictBonus = 0.0;
+        if (wordLen > 1 && node->HasValue()) {
+            if (wordLen >= 4) dictBonus = 17.0;
+            else if (wordLen == 3) dictBonus = 7.0;
+            else dictBonus = 3.0;
+        }
+        double freqBonus = 0.0;
+        if (wordLen > 1 && node->isJiebaWord) {
+            if (wf > -9.2) freqBonus = 11.0;
+            else if (wf > -9.9) freqBonus = 9.0;
+            else if (wf > -10.3) freqBonus = 7.0;
+            else if (wf > -11.0) freqBonus = 5.0;
+            else if (wf > -13.3) freqBonus = 3.5;
+            else if (wf > -15.5) freqBonus = 2.0;
+            else if (wf > -16.5) freqBonus = 0.5;
+            else freqBonus = 0.1;
+            if (wordLen >= 4) freqBonus += 9.0;
+            else if (wordLen == 3) freqBonus += 3.0;
+        }
+        double extra = 0.0;
+        if (wordLen > 1) {
+            if (node->segFlags & VISION_ANCHOR_BIT) extra += (wordLen == 2) ? -2.5 : -0.5;
+            if (node->segFlags & CTX_ANCHOR_BIT) extra += -0.5;
+            if (node->segFlags & VISION_VOCAB_BIT) extra += 15.0;
+        } else {
+            extra = rootPenalty;
+        }
+        node->macroJiebaScore = wf + dictBonus + freqBonus + extra;
+
+        if (node->mode == 3) {
+            for (uint32_t i = 0; i < node->hashCap; ++i) {
+                if (node->ptr[i].node) PrepareMacroNodeScoreRec(node->ptr[i].node, wordLen + 1, 0.0);
+            }
+        } else if (node->mode == 1) {
+            PrepareMacroNodeScoreRec(node->singleNode, wordLen + 1, 0.0);
+        } else if (node->mode == 2) {
+            for (uint32_t i = 0; i < node->count; ++i) {
+                PrepareMacroNodeScoreRec(node->ptr[i].node, wordLen + 1, 0.0);
+            }
+        }
+    }
+
+    void PrecomputeMacroJiebaScores() {
+        // Exact codepoints copied from BoostCVT_Core.hpp (kOneToManyS2T / kOneToManyT2S)
+        static const char16_t kOneToManyS2T[] = {
+            0x3439, 0x4E07, 0x4E11, 0x4E2A, 0x4E30, 0x4E86, 0x4E8E, 0x4E91, 0x4E98, 0x4EC6, 0x4EC7, 0x4ED1, 0x4EF7, 0x4EFF, 0x4F19, 0x4F59,
+            0x4F5B, 0x4F63, 0x4FCA, 0x4FEE, 0x501F, 0x50F5, 0x514B, 0x515A, 0x5177, 0x51A2, 0x51AC, 0x51B2, 0x51C4, 0x51C6, 0x51CC, 0x51E0,
+            0x51F6, 0x51FA, 0x5212, 0x522B, 0x522E, 0x5236, 0x52CB, 0x5343, 0x5347, 0x535C, 0x5360, 0x5364, 0x5377, 0x5382, 0x5386, 0x5398,
+            0x53C2, 0x53D1, 0x53EA, 0x53F0, 0x53F6, 0x53F9, 0x5401, 0x5403, 0x5408, 0x540A, 0x540C, 0x540E, 0x5411, 0x5423, 0x5446, 0x5468,
+            0x54A8, 0x54B8, 0x54BD, 0x54C4, 0x54D7, 0x5507, 0x556E, 0x5582, 0x566A, 0x56DE, 0x56E2, 0x56F0, 0x5750, 0x575B, 0x575D, 0x576F,
+            0x57D9, 0x5824, 0x590D, 0x592B, 0x5938, 0x5939, 0x5978, 0x59DC, 0x5A18, 0x5A34, 0x5B81, 0x5B83, 0x5BB6, 0x5C1D, 0x5C38, 0x5C3D,
+            0x5C40, 0x5CA9, 0x5CB3, 0x5DE8, 0x5E03, 0x5E18, 0x5E2D, 0x5E72, 0x5E76, 0x5E78, 0x5E7F, 0x5EB5, 0x5F25, 0x5F26, 0x5F53, 0x5F55,
+            0x5F69, 0x5F81, 0x5F84, 0x5FA1, 0x5FD7, 0x5FF5, 0x6064, 0x6076, 0x6108, 0x613F, 0x621A, 0x6247, 0x624D, 0x624E, 0x6258, 0x6263,
+            0x6298, 0x62B5, 0x62D0, 0x62FF, 0x6302, 0x6328, 0x633D, 0x6346, 0x634D, 0x636E, 0x641C, 0x6446, 0x6597, 0x65A4, 0x65AB, 0x65CB,
+            0x6606, 0x6697, 0x66F2, 0x672D, 0x672F, 0x6731, 0x6734, 0x6746, 0x6760, 0x676F, 0x6770, 0x677E, 0x677F, 0x6781, 0x679C, 0x67AA,
+            0x67DC, 0x6817, 0x6838, 0x6881, 0x68F1, 0x6A97, 0x6B32, 0x6BC1, 0x6C47, 0x6C88, 0x6CBE, 0x6CDB, 0x6CE8, 0x6D5A, 0x6D82, 0x6D8C,
+            0x6DC0, 0x6E38, 0x6EAA, 0x6EDF, 0x6F13, 0x6F84, 0x70BC, 0x70DF, 0x7130, 0x718F, 0x72F8, 0x73A9, 0x7405, 0x7487, 0x75C7, 0x7682,
+            0x77E9, 0x786E, 0x7877, 0x79C1, 0x79CB, 0x79CD, 0x7A57, 0x7B51, 0x7B71, 0x7B7E, 0x7CCA, 0x7CFB, 0x7D2F, 0x7EA4, 0x7EF1, 0x7EF7,
+            0x8007, 0x80C4, 0x80CC, 0x80DC, 0x80E1, 0x810F, 0x814A, 0x814C, 0x81BB, 0x81F4, 0x820D, 0x8273, 0x82B8, 0x82CF, 0x82D4, 0x82F9,
+            0x8303, 0x8350, 0x8361, 0x836B, 0x836F, 0x83B7, 0x8499, 0x8511, 0x85E4, 0x866B, 0x869D, 0x8721, 0x874E, 0x8868, 0x8885, 0x88E5,
+            0x8BC1, 0x8C25, 0x8C37, 0x8C46, 0x8C61, 0x8D5D, 0x8D5E, 0x8DD6, 0x8F9F, 0x8FF9, 0x9002, 0x90C1, 0x9178, 0x91C7, 0x91CC, 0x9274,
+            0x9488, 0x949F, 0x94A5, 0x94AB, 0x94BB, 0x94F2, 0x94FE, 0x9504, 0x952B, 0x954B, 0x954E, 0x9562, 0x9570, 0x95F2, 0x96D5, 0x9762,
+            0x987B, 0x9965, 0x9E47, 0x6D12, 0x8671, 0x6E7F, 0x889C
+        };
+        static const char16_t kOneToManyT2S[] = {
+            0x4E48, 0x4E7E, 0x4EDD, 0x4FF1, 0x50CF, 0x5118, 0x524B, 0x5283, 0x5284, 0x52E3, 0x53DA, 0x5412, 0x54E9, 0x5586, 0x5641, 0x5679,
+            0x574F, 0x5803, 0x5925, 0x5D19, 0x5EEC, 0x5F77, 0x5FB5, 0x6230, 0x625E, 0x64E3, 0x65BC, 0x6607, 0x6900, 0x690F, 0x6C3E, 0x6C88,
+            0x6DFC, 0x6F82, 0x700B, 0x7030, 0x7274, 0x7287, 0x7526, 0x752F, 0x756B, 0x77AD, 0x7906, 0x7947, 0x7955, 0x7B66, 0x7B9A, 0x7D5C,
+            0x7DB5, 0x7DDA, 0x8011, 0x8129, 0x83C9, 0x8490, 0x85B9, 0x85C9, 0x860B, 0x8879, 0x88B7, 0x896C, 0x8986, 0x8A17, 0x8A22, 0x8AEB,
+            0x8AEE, 0x8B7E, 0x8B8E, 0x8C3F, 0x8CB2, 0x8CB7, 0x8FFA, 0x9015, 0x90A8, 0x91D0, 0x9245, 0x934A, 0x937E, 0x93C7, 0x946A, 0x9481,
+            0x958B, 0x9592, 0x962A, 0x965E, 0x9766, 0x97DD, 0x982B, 0x9858, 0x98BA, 0x9918, 0x992C, 0x9931, 0x9935, 0x9A44, 0x9D70, 0x9EAA,
+            0x9EB4, 0x9EB5, 0x9EBC, 0x9EBD, 0x9F67, 0x9FA2
+        };
+        std::vector<uint8_t> isOneToMany(65536, 0);
+        if (!cfg_.isT2S) {
+            for (char16_t c : kOneToManyS2T) isOneToMany[c] = 1;
+        } else {
+            for (char16_t c : kOneToManyT2S) isOneToMany[c] = 1;
+        }
+        ParallelFor(256, cfg_.threadCount, [&](int block) {
+            int rStart = block << 8;
+            int rEnd = rStart + 256;
+            for (int ri = rStart; ri < rEnd; ++ri) {
+                if (rootNodes_[ri]) {
+                    PrepareMacroNodeScoreRec(rootNodes_[ri], 1, isOneToMany[ri] ? -7.0 : 0.0);
+                }
+            }
+        });
+    }
+
+    const std::u16string* EvaluateContextLogic(char16_t anchorChar, size_t idx,
+                                               const char16_t* text, size_t textLen) const {
+        const auto& rules = contextRules_[anchorChar];
+        for (const auto& rule : rules) {
+            bool isMatch = true;
+            for (const auto& cond : rule.conds) {
+                int64_t targetIdx = static_cast<int64_t>(idx) + cond.offset;
+                if (cond.isSn2) {
+                    bool exists = false;
+                    if (targetIdx >= 0 && static_cast<size_t>(targetIdx + 1) < textLen) {
+                        char16_t c0 = text[targetIdx];
+                        if ((sn2FirstMask1_ & (1ULL << (c0 & 63))) != 0 &&
+                            (sn2FirstMask2_ & (1ULL << ((c0 >> 6) & 63))) != 0) {
+                            uint32_t key = (static_cast<uint32_t>(c0) << 16) | static_cast<uint32_t>(text[targetIdx + 1]);
+                            if (sn2Set_.find(key) != sn2Set_.end()) exists = true;
+                        }
+                    }
+                    if (cond.isExclude ? exists : !exists) { isMatch = false; break; }
+                } else {
+                    char16_t testChar = (targetIdx >= 0 && static_cast<size_t>(targetIdx) < textLen) ? text[targetIdx] : u' ';
+                    bool charExists = false;
+                    if (cond.isSingleChar) {
+                        charExists = (testChar == cond.singleChar);
+                    } else if ((cond.mask1 & (1ULL << (testChar & 63))) != 0 &&
+                               (cond.mask2 & (1ULL << ((testChar >> 6) & 63))) != 0) {
+                        if (!cond.hashTable.empty()) {
+                            uint32_t needle = static_cast<uint32_t>(testChar) + 1;
+                            uint32_t slot = (static_cast<uint32_t>(testChar) ^ (static_cast<uint32_t>(testChar) >> 6)) & cond.hashMask;
+                            while (true) {
+                                uint32_t entry = cond.hashTable[slot];
+                                if (entry == 0) break;
+                                if (entry == needle) { charExists = true; break; }
+                                slot = (slot + 1) & cond.hashMask;
+                            }
+                        } else {
+                            for (char16_t c : cond.charSet) {
+                                if (c == testChar) { charExists = true; break; }
+                            }
+                        }
+                    }
+                    if (cond.isExclude ? charExists : !charExists) { isMatch = false; break; }
+                }
+            }
+            if (isMatch) return &rule.target;
+        }
+        return nullptr;
+    }
+
+    static bool MacroIsExactMatchAt(const char16_t* input, size_t inputLen, int64_t start, const std::u16string& target) {
+        size_t tLen = target.size();
+        if (start < 0 || static_cast<size_t>(start) + tLen > inputLen) return false;
+        return std::memcmp(input + start, target.data(), tLen * sizeof(char16_t)) == 0;
+    }
+
+    static bool MacroHasLeftAt(const char16_t* input, size_t inputLen, size_t absIdx, const std::vector<std::u16string>& tags) {
+        for (const auto& t : tags) {
+            if (MacroIsExactMatchAt(input, inputLen, static_cast<int64_t>(absIdx) - static_cast<int64_t>(t.size()), t)) return true;
+        }
+        return false;
+    }
+
+    static bool MacroHasRightAt(const char16_t* input, size_t inputLen, size_t rightStart, const std::vector<std::u16string>& tags) {
+        for (const auto& t : tags) {
+            if (MacroIsExactMatchAt(input, inputLen, static_cast<int64_t>(rightStart), t)) return true;
+        }
+        return false;
+    }
+
+    static bool MacroHasContains(const char16_t* src, size_t viewStart, size_t viewLen, const std::vector<std::u16string>& tags) {
+        if (tags.empty() || viewLen == 0) return false;
+        for (const auto& target : tags) {
+            size_t tLen = target.size();
+            if (tLen == 0) return true;
+            if (tLen > viewLen) continue;
+            char16_t first = target[0];
+            size_t limit = viewStart + viewLen - tLen;
+            for (size_t p = viewStart; p <= limit; ++p) {
+                if (src[p] == first) {
+                    if (tLen == 1 || std::memcmp(src + p + 1, target.data() + 1, (tLen - 1) * sizeof(char16_t)) == 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    bool TryApplyPhraseLogic(size_t i, size_t start, size_t len, const char16_t* input, size_t inputLen,
+                             int64_t& localReplaceCount, const std::u16string*& matchedTarget, size_t& matchLen) const {
+        char16_t fc = input[start + i];
+        const auto& rules = phraseRules_[fc];
+        if (rules.empty()) return false;
+
+        size_t absIdx = start + i;
+        const PhraseRule* best = nullptr;
+        size_t maxKLen = 0;
+        for (const auto& rule : rules) {
+            size_t kLen = rule.key.size();
+            if (kLen > maxKLen && i + kLen <= len) {
+                if (std::memcmp(input + absIdx, rule.key.data(), kLen * sizeof(char16_t)) == 0) {
+                    maxKLen = kLen;
+                    best = &rule;
+                }
+            }
+        }
+        if (!best) return false;
+
+        size_t winSize = static_cast<size_t>(best->windowSize);
+        bool barrierActive = (best->punctMode == 0);
+
+        size_t leftStart = absIdx;
+        size_t scanLeft = 0;
+        while (leftStart > 0 && scanLeft < winSize) {
+            if (barrierActive && isBarrierSymbol_[input[leftStart - 1]]) break;
+            --leftStart;
+            ++scanLeft;
+        }
+        size_t leftLen = absIdx - leftStart;
+
+        size_t rightStart = absIdx + maxKLen;
+        size_t rightEndLimit = std::min(inputLen, rightStart + winSize);
+        size_t rightScanEnd = rightStart;
+        while (rightScanEnd < rightEndLimit) {
+            if (barrierActive && isBarrierSymbol_[input[rightScanEnd]]) break;
+            ++rightScanEnd;
+        }
+        size_t rightLen = rightScanEnd - rightStart;
+
+        if (MacroHasLeftAt(input, inputLen, absIdx, best->leftAtExc) ||
+            MacroHasContains(input, leftStart, leftLen, best->leftContainsExc) ||
+            MacroHasRightAt(input, inputLen, rightStart, best->rightAtExc) ||
+            MacroHasContains(input, rightStart, rightLen, best->rightContainsExc)) {
+            return false;
+        }
+
+        bool triggered =
+            MacroHasLeftAt(input, inputLen, absIdx, best->leftAtInc) ||
+            MacroHasContains(input, leftStart, leftLen, best->leftContainsInc) ||
+            MacroHasRightAt(input, inputLen, rightStart, best->rightAtInc) ||
+            MacroHasContains(input, rightStart, rightLen, best->rightContainsInc);
+
+        if (best->includeRuleCount == 0 || triggered) {
+            ++localReplaceCount;
+            matchedTarget = &best->target;
+            matchLen = maxKLen;
+            return true;
+        }
+        return false;
+    }
 
     // True when a protection phrase starts strictly inside the candidate
     // derived key at pos..pos+candLen and extends past its end in the input.
@@ -2163,7 +3151,7 @@ private:
             const char16_t* mPtr = nullptr;
             size_t mTLen = 0;
             if (fNode) {
-                struct JCand { size_t len; const char16_t* ptr; size_t tlen; uint8_t flags; };
+                struct JCand { size_t len; const char16_t* ptr; size_t tlen; uint16_t flags; };
                 JCand jcands[16];
                 size_t jcandCount = 0;
                 if (fNode->HasValue()) {
@@ -2723,6 +3711,11 @@ private:
                 fastTable_[c] = FAST_COMPAT_FLAG;
                 continue;
             }
+            if ((macroCtxEnabled_ && !hasPhraseLogicStart_.empty() && hasPhraseLogicStart_[c]) ||
+                (macroCtxLogicEnabled_ && !hasContextLogic_.empty() && hasContextLogic_[c])) {
+                fastTable_[c] = FAST_COMPLEX_FLAG;
+                continue;
+            }
             if (c < FAST_SKIP_LIMIT && !rootNodes_[c]) {
                 fastTable_[c] = c;
                 continue;
@@ -2807,7 +3800,7 @@ private:
         // Lazy log(k) cache for common integer frequencies 1..8192
         constexpr size_t kLogCacheSize = 8193;
         std::vector<double> logIntCache(kLogCacheSize, 0.0);
-        const double logFreqSum = std::log(freqSum);
+        const double logFreqSum = cfg_.macroLogic ? std::log(34732707.0) : std::log(freqSum);
 
         // Exact official cppjieba weights accumulated across ALL words: log(freq) - log(freqSum)
         std::vector<double> weights;
@@ -3026,10 +4019,13 @@ private:
     }
 
     // ------------------- Stage 1 Fast FMM Chunk Conversion -------------------
-    void ConvertChunkFMM(const char16_t* inputBuf, size_t startOffset, size_t rawLen,
+    void ConvertChunkFMM(const char16_t* inputBuf, size_t totalLen, size_t startOffset, size_t rawLen,
                          char16_t* chunkOut, ThreadWorkspace& ws,
                          int64_t& localReplaceCount, bool& useOverflow) const {
         const char16_t* localInput = inputBuf + startOffset;
+        const char16_t* ctxBuf = inputBuf;
+        size_t ctxLen = totalLen;
+        size_t ctxBase = startOffset;
         size_t len = rawLen;
         localReplaceCount = 0;
         useOverflow = false;
@@ -3067,6 +4063,9 @@ private:
                 int64_t compatCnt = 0;
                 if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
                     localInput = ws.compatBuf.data();
+                    ctxBuf = ws.compatBuf.data();
+                    ctxLen = ws.compatBuf.size();
+                    ctxBase = 0;
                     len = ws.compatBuf.size();
                     localReplaceCount = compatCnt;
                     useOverflow = (len != rawLen);
@@ -3104,13 +4103,13 @@ private:
             size_t matchLen = 0;
             const char16_t* matchPtr = nullptr;
             size_t matchTLen = 0;
-            uint8_t matchFlags = 0;
+            uint16_t matchFlags = 0;
 
             struct SegCand {
                 size_t len;
                 const char16_t* ptr;
                 uint32_t tlen;
-                uint8_t flags;
+                uint16_t flags;
             };
             SegCand cands[16];
             size_t candCount = 0;
@@ -3219,6 +4218,102 @@ private:
                     matchPtr = nullptr;
                     matchLen = 0;
                     matchTLen = 0;
+                }
+            }
+
+            // Macro Logic (Mode 2): 1. PhraseLogic
+            if (macroCtxEnabled_ && hasPhraseLogicStart_[fc] &&
+                static_cast<int>(matchLen) < maxPhraseThreshold_[fc]) {
+                const std::u16string* pTarget = nullptr;
+                size_t pLen = 0;
+                if (TryApplyPhraseLogic(i, ctxBase, len, ctxBuf, ctxLen, localReplaceCount, pTarget, pLen)) {
+                    if (useOverflow) {
+                        appendSb(pTarget->data(), pTarget->size());
+                    } else if (pTarget->size() == pLen) {
+                        std::memcpy(chunkOut + i, pTarget->data(), pLen * sizeof(char16_t));
+                    } else {
+                        useOverflow = true;
+                        if (i > 0) appendSb(chunkOut, i);
+                        appendSb(pTarget->data(), pTarget->size());
+                    }
+                    i += pLen;
+                    continue;
+                }
+            }
+
+            // Macro Logic (Mode 2): 2. VisionLogic (FMM boundary shrink)
+            if (macroVisionEnabled_ && matchLen > 1 && isAnchorStart_[fc]) {
+                size_t foundALen = 0;
+                TrieNode* aN = roots[fc];
+                if (aN) {
+                    if (aN->segFlags & VISION_ANCHOR_BIT) foundALen = 1;
+                    for (size_t k = 1; k < matchLen; ++k) {
+                        aN = aN->FindChild(localInput[i + k]);
+                        if (!aN) break;
+                        if (aN->segFlags & VISION_ANCHOR_BIT) foundALen = k + 1;
+                    }
+                }
+                if (foundALen > 1 && matchLen >= 4 && matchLen > foundALen) {
+                    foundALen = 0;
+                }
+                if (foundALen > 1) {
+                    size_t vIdx = i + foundALen - 1;
+                    size_t vWordLen = 0;
+                    size_t vk = vIdx + 1;
+                    TrieNode* vN = roots[ctxBuf[ctxBase + vIdx]];
+                    while (ctxBase + vk < ctxLen) {
+                        if (vN) vN = vN->FindChild(ctxBuf[ctxBase + vk]);
+                        size_t subLen = vk - vIdx + 1;
+                        if (vN && (vN->HasValue() || (vN->segFlags & VISION_VOCAB_BIT))) vWordLen = subLen;
+                        if (!vN && subLen > 6) break;
+                        ++vk;
+                    }
+                    if (vWordLen > 0) {
+                        bool stable = true;
+                        size_t dIdx = vIdx + vWordLen - 1;
+                        size_t dk = dIdx + 1;
+                        TrieNode* dN = roots[ctxBuf[ctxBase + dIdx]];
+                        while (ctxBase + dk < ctxLen) {
+                            if (dN) dN = dN->FindChild(ctxBuf[ctxBase + dk]);
+                            size_t subLen = dk - dIdx + 1;
+                            if (dN && (dN->HasValue() || (dN->segFlags & VISION_VOCAB_BIT))) { stable = false; break; }
+                            if (!dN && subLen > 6) break;
+                            ++dk;
+                        }
+                        if (stable) {
+                            size_t bLen = 1;
+                            TrieNode* bN = roots[fc];
+                            if (bN) {
+                                for (size_t k = 1; k < foundALen - 1; ++k) {
+                                    bN = bN->FindChild(localInput[i + k]);
+                                    if (!bN) break;
+                                    if (bN->segFlags & VISION_ANCHOR_BIT) bLen = k + 1;
+                                }
+                            }
+                            matchLen = (bLen < 2) ? 1 : bLen;
+                            TrieNode* tN = roots[fc];
+                            for (size_t k = 1; k < matchLen && tN; ++k) {
+                                tN = tN->FindChild(localInput[i + k]);
+                            }
+                            if (tN && tN->HasValue()) {
+                                matchPtr = tN->valuePtr;
+                                matchTLen = tN->valueLen;
+                            } else {
+                                matchPtr = nullptr;
+                                matchTLen = 0;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Macro Logic (Mode 2): 3. ContextLogic
+            if (macroCtxLogicEnabled_ && matchLen <= 1 && hasContextLogic_[fc]) {
+                const std::u16string* lRes = EvaluateContextLogic(fc, ctxBase + i, ctxBuf, ctxLen);
+                if (lRes) {
+                    matchPtr = lRes->data();
+                    matchTLen = lRes->size();
+                    matchLen = 1;
                 }
             }
 
@@ -3375,13 +4470,16 @@ private:
         }
     }
 
-    void ConvertChunkJieba(const char16_t* inputBuf, size_t startOffset, size_t rawLen,
+    void ConvertChunkJieba(const char16_t* inputBuf, size_t totalLen, size_t startOffset, size_t rawLen,
                            char16_t* chunkOut, ThreadWorkspace& ws,
                            int64_t& localReplaceCount, bool& useOverflow) const {
         static constexpr size_t kJiebaSubBlock = 16384;
         static constexpr size_t kMaxViterbiRun = 32768;
 
         const char16_t* localInput = inputBuf + startOffset;
+        const char16_t* ctxBuf = inputBuf;
+        size_t ctxLen = totalLen;
+        size_t ctxBase = startOffset;
         size_t len = rawLen;
         localReplaceCount = 0;
         useOverflow = false;
@@ -3437,6 +4535,9 @@ private:
                     int64_t compatCnt = 0;
                     if (NormalizeCompatChunk(inputBuf + startOffset, rawLen, ws.compatBuf, compatCnt)) {
                         localInput = ws.compatBuf.data();
+                        ctxBuf = ws.compatBuf.data();
+                        ctxLen = ws.compatBuf.size();
+                        ctxBase = 0;
                         len = ws.compatBuf.size();
                         localReplaceCount = compatCnt;
                         useOverflow = (len != rawLen);
@@ -3466,12 +4567,13 @@ private:
                         TrieNode* highNode = roots[fc];
                         TrieNode* pairNode = highNode ? highNode->FindChild(lc) : nullptr;
                         if (!pairNode) {
-                            routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 2];
+                            routeScore[idx] = (cfg_.macroLogic ? -18.0 : jiebaMinWeight_) + routeScore[idx + 2];
                             routeLen[idx] = 2;
                             routeNode[idx] = nullptr;
                             continue;
                         }
-                        double singleW = pairNode->isJiebaWord ? pairNode->logFreq : jiebaMinWeight_;
+                        double singleW = cfg_.macroLogic ? pairNode->macroJiebaScore
+                            : (pairNode->isJiebaWord ? pairNode->logFreq : jiebaMinWeight_);
                         double bestScore = singleW + routeScore[idx + 2];
                         uint16_t bestLen = 2;
                         TrieNode* bestNode = pairNode;
@@ -3486,8 +4588,9 @@ private:
                                 TrieNode* nxt = curr->FindChild(nc);
                                 if (!nxt) break;
                                 curr = nxt;
-                                if (curr->isJiebaWord) {
-                                    double sc = curr->logFreq + routeScore[j + 1];
+                                bool isValid = cfg_.macroLogic ? ((curr->segFlags & MACRO_VALID_WORD_BIT) != 0) : curr->isJiebaWord;
+                                if (isValid) {
+                                    double sc = (cfg_.macroLogic ? curr->macroJiebaScore : curr->logFreq) + routeScore[j + 1];
                                     if (sc > bestScore) {
                                         bestScore = sc;
                                         bestLen = static_cast<uint16_t>(j + 1 - idx);
@@ -3506,13 +4609,14 @@ private:
 
                 TrieNode* node = roots[fc];
                 if (!node) {
-                    routeScore[idx] = jiebaMinWeight_ + routeScore[idx + 1];
+                    routeScore[idx] = (cfg_.macroLogic ? -18.0 : jiebaMinWeight_) + routeScore[idx + 1];
                     routeLen[idx] = 1;
                     routeNode[idx] = nullptr;
                     continue;
                 }
 
-                double singleW = node->isJiebaWord ? node->logFreq : jiebaMinWeight_;
+                double singleW = cfg_.macroLogic ? node->macroJiebaScore
+                    : (node->isJiebaWord ? node->logFreq : jiebaMinWeight_);
                 double bestScore = singleW + routeScore[idx + 1];
                 uint16_t bestLen = 1;
                 TrieNode* bestNode = node;
@@ -3533,8 +4637,9 @@ private:
                     TrieNode* nxt = curr->FindChild(nc);
                     if (!nxt) break;
                     curr = nxt;
-                    if (curr->isJiebaWord) {
-                        double sc = curr->logFreq + routeScore[j + 1];
+                    bool isValid = cfg_.macroLogic ? ((curr->segFlags & MACRO_VALID_WORD_BIT) != 0) : curr->isJiebaWord;
+                    if (isValid) {
+                        double sc = (cfg_.macroLogic ? curr->macroJiebaScore : curr->logFreq) + routeScore[j + 1];
                         if (sc > bestScore) {
                             bestScore = sc;
                             bestLen = static_cast<uint16_t>(j + 1 - idx);
@@ -3577,7 +4682,7 @@ private:
                                 ++runeCount;
                             } else break;
                         }
-                        if (runeCount > 1) {
+                        if (runeCount > 1 && (!cfg_.macroLogic || runeCount <= 50)) {
                             RunViterbi(hmm_.get(), ws, subIn, ptr, endPtr - ptr, hasAstral);
                         }
                         ptr = endPtr;
@@ -3609,8 +4714,96 @@ private:
                 if (i + wLen > subLen) wLen = subLen - i;
                 char16_t fc = subIn[i];
                 size_t gOut = subStart + i;
+                bool trimmed = false;
+
+                // Macro Logic (Mode 2): 1. PhraseLogic
+                if (macroCtxEnabled_ && hasPhraseLogicStart_[fc] &&
+                    static_cast<int>(wLen) < maxPhraseThreshold_[fc]) {
+                    const std::u16string* pTarget = nullptr;
+                    size_t pLen = 0;
+                    if (TryApplyPhraseLogic(i, ctxBase + subStart, subLen, ctxBuf, ctxLen, localReplaceCount, pTarget, pLen)) {
+                        if (useOverflow) {
+                            appendSb(pTarget->data(), pTarget->size());
+                        } else if (pTarget->size() == pLen) {
+                            std::memcpy(chunkOut + gOut, pTarget->data(), pLen * sizeof(char16_t));
+                        } else {
+                            useOverflow = true;
+                            if (gOut > 0) appendSb(chunkOut, gOut);
+                            appendSb(pTarget->data(), pTarget->size());
+                        }
+                        i += pLen;
+                        continue;
+                    }
+                }
+
+                // Macro Logic (Mode 2): 2. VisionAnchor boundary trim
+                if (macroVisionEnabled_ && hasVisionAnchors_ && wLen > 1 && isAnchorStart_[fc]) {
+                    bool isAnchor = false;
+                    TrieNode* aNode = roots[fc];
+                    if (aNode) {
+                        for (size_t k = 1; k < wLen && aNode; ++k) {
+                            aNode = aNode->FindChild(subIn[i + k]);
+                        }
+                        if (aNode && (aNode->segFlags & VISION_ANCHOR_BIT)) isAnchor = true;
+                    }
+                    if (isAnchor) {
+                        size_t visionIdx = i + wLen - 1;
+                        size_t visionWordLen = 0;
+                        size_t vk = visionIdx + 1;
+                        TrieNode* contNode = roots[ctxBuf[ctxBase + subStart + visionIdx]];
+                        while (ctxBase + subStart + vk < ctxLen && (vk - visionIdx) <= 8) {
+                            if (contNode) contNode = contNode->FindChild(ctxBuf[ctxBase + subStart + vk]);
+                            size_t curSubLen = vk - visionIdx + 1;
+                            if (curSubLen > 1 && contNode) {
+                                if (contNode->HasValue() ||
+                                    (contNode->segFlags & (VISION_VOCAB_BIT | VISION_ANCHOR_BIT))) {
+                                    visionWordLen = curSubLen;
+                                }
+                            }
+                            if (!contNode) break;
+                            ++vk;
+                        }
+                        if (visionWordLen > 1) {
+                            bool isStable = true;
+                            size_t stabIdx = visionIdx + visionWordLen - 1;
+                            size_t sk = stabIdx + 1;
+                            TrieNode* sNode = roots[ctxBuf[ctxBase + subStart + stabIdx]];
+                            while (ctxBase + subStart + sk < ctxLen && (sk - stabIdx) <= 8) {
+                                if (sNode) {
+                                    sNode = sNode->FindChild(ctxBuf[ctxBase + subStart + sk]);
+                                    if (sNode && (sNode->segFlags & VISION_VOCAB_BIT)) { isStable = false; break; }
+                                }
+                                if (!sNode) break;
+                                ++sk;
+                            }
+                            if (isStable) {
+                                wLen = wLen - 1;
+                                trimmed = true;
+                            }
+                        }
+                    }
+                }
 
                 if (wLen == 1) {
+                    // Macro Logic (Mode 2): 3. Single-char ContextLogic
+                    if (macroCtxLogicEnabled_ && hasContextLogic_[fc]) {
+                        const std::u16string* lr = EvaluateContextLogic(fc, ctxBase + subStart + i, ctxBuf, ctxLen);
+                        if (lr) {
+                            bool changed = (lr->size() != 1) || ((*lr)[0] != fc);
+                            if (changed) ++localReplaceCount;
+                            if (useOverflow) {
+                                appendSb(lr->data(), lr->size());
+                            } else if (lr->size() == 1) {
+                                chunkOut[gOut] = (*lr)[0];
+                            } else {
+                                useOverflow = true;
+                                if (gOut > 0) appendSb(chunkOut, gOut);
+                                appendSb(lr->data(), lr->size());
+                            }
+                            i += 1;
+                            continue;
+                        }
+                    }
                     int32_t entry = fTbl[fc];
                     if (entry >= 0 && entry != FAST_COMPAT_FLAG) {
                         char16_t outCh = static_cast<char16_t>(entry);
@@ -3645,7 +4838,12 @@ private:
                 // exact two-stage pipeline so stage-2 regional phrases match
                 // across stage-1 shield boundaries (e.g. 卜算子 -> 卜運算子).
                 // Dictionary words are pre-verified during Build() with TWO_STAGE_RISK_BIT (O(1)).
-                TrieNode* cached = routeNode[i];
+                TrieNode* cached = trimmed ? nullptr : routeNode[i];
+                if (!cached && cfg_.macroLogic && wLen > 1 && roots[fc]) {
+                    TrieNode* cur = roots[fc];
+                    for (size_t k = 1; k < wLen && cur; ++k) cur = cur->FindChild(subIn[i + k]);
+                    if (cur && cur->HasValue()) cached = cur;
+                }
                 if (twoStageJiebaEnabled_ &&
                     (cached ? ((cached->segFlags & TWO_STAGE_RISK_BIT) != 0)
                             : ((wLen >= 3 && SegmentMayNeedTwoStage(subIn + i, wLen)) ||
@@ -3744,7 +4942,7 @@ private:
                     const char16_t* mPtr = nullptr;
                     size_t mTLen = 0;
                     if (fNode) {
-                        struct JCand { size_t len; const char16_t* ptr; size_t tlen; uint8_t flags; };
+                        struct JCand { size_t len; const char16_t* ptr; size_t tlen; uint16_t flags; };
                         JCand jcands[16];
                         size_t jcandCount = 0;
                         if (fNode->HasValue()) {
@@ -3784,6 +4982,14 @@ private:
                                 mLen = c.len; mPtr = c.ptr; mTLen = c.tlen;
                                 break;
                             }
+                        }
+                    }
+                    if (mLen <= 1 && macroCtxLogicEnabled_ && hasContextLogic_[ch]) {
+                        const std::u16string* lr = EvaluateContextLogic(ch, ctxBase + subStart + pos, ctxBuf, ctxLen);
+                        if (lr) {
+                            mPtr = lr->data();
+                            mTLen = lr->size();
+                            mLen = 1;
                         }
                     }
                     if (mPtr) {
