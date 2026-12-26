@@ -11,13 +11,13 @@
   - `OpenCC_T2S.dll` 繁轉簡單字優先順序對齊官方（`TWVariantsRev` 先於 `TSCharacters`，正確轉換 `鯰 → 鲇`、`顎 → 腭`、`么 → 幺`）。
   - 支援 **`Shift` + 點擊** 轉換地域用詞（`S2TWP` / `TW2SP`，內建 `TWPhrases.txt` / `TWPhrasesRev.txt`）；若同時按住 `Alt`，則由 **`Alt` 優先**略過台灣字形與地域用詞。
   - 支援英文字母開頭地域詞（如 `B超 → 超音波`、`U盤 → 隨身碟`、`SQL注入 → SQL隱碼攻擊`、`A肝 → 甲肝`、`BMW集團 → 宝马集团`），於 FMM 模式可完整轉換。
-  - `OpenCC_T2S.dll` 繁轉簡的擴充字（`TSCharactersExt`，`@tofu-risk` 缺字風險字）改為只從屬性勾選「啟用豆腐擴充字」控制開關（預設關閉，與官方 CLI 一致），不再受 `Caps Lock` 影響。
+  - `OpenCC_T2S.dll` 繁轉簡的豆腐擴充字（`TSCharactersExt`，`@tofu-risk` 缺字風險字）改為只從屬性勾選「啟用豆腐擴充字」控制開關（預設關閉，與官方 CLI 一致），不再受 `Caps Lock` 影響。
   - 兩個 DLL 皆提供各自保存的「開啟 Caps Lock 來顯示結巴分詞」開關（預設關閉）：勾選後開啟 `Caps Lock` 並搭配 `Ctrl` + 點擊，即以 `/` 分隔顯示結巴分詞結果（不轉換，段數依實際切分計算）。
   - 兩個 DLL 皆提供各自保存的**三選一轉換模式**（單選圓鈕）：
     - **對齊 OpenCC（預設）**：結巴分詞連同中文標點一併送入 HMM、保護短語優先序亦與官方兩段轉換一致，且 `s2twp_jieba` / `tw2sp_jieba` 多字詞段改採兩段式轉換；HMM 亦以字（rune）為單位，罕字代理對算一個缺字觀察值。結巴詞典不剪詞、全數載入。
     - **外掛標準**：維持外掛原本單趟最佳化行為（不複製官方標點／HMM quirk，並自動注入 ASCII 開頭多字詞）。
-    - **巨集邏輯**：基於「外掛標準」並內建 [EmEditor-OpenCC-Macro](https://github.com/skyuns/EmEditor-OpenCC-Macro) `v0.46.2` 的三套人工語義邏輯（`ContextLogic`、`PhraseLogic`、`VisionLogic`）、結巴評分權重與區塊 B/E 覆寫詞庫；選取時自動視為啟用區塊 B/E（若 `dictionary\` 另有同名外部客製檔仍優先覆寫）。如需自行手動編輯規則或詞庫，請使用巨集版。
-  - 按 `Ctrl` 啟用結巴但詞庫缺失／讀不到／解析為空時，轉換照常以非結巴模式完成，狀態列標記 `結巴分詞(⚠️缺詞庫)`。
+    - **巨集邏輯**：基於「外掛標準」並內建 [EmEditor-OpenCC-Macro](https://github.com/skyuns/EmEditor-OpenCC-Macro) 的三套人工語義邏輯（`ContextLogic`、`PhraseLogic`、`VisionLogic`）、結巴評分權重與區塊 B/E 覆寫詞庫；選取時自動視為啟用區塊 B/E（若 `dictionary\` 另有同名外部客製檔仍優先覆寫）。如需自行手動編輯規則或詞庫，請使用巨集版。
+  - 按 `Ctrl` 啟用結巴但詞庫缺失／讀不到／解析為空時，轉換照常以非結巴模式完成，狀態列標記 `結巴分詞(⚠️缺詞庫)`。結巴詞庫可到 [OpenCC](https://github.com/BYVoid/OpenCC/tree/master/plugins/jieba/deps/cppjieba/dict) 下載。
   - 外部詞庫（官方覆寫、客製、相容表、結巴）一律嚴格驗證 UTF-8；非 UTF-8（如 Big5、overlong、CESU-8）直接取消轉換並彈出警告指出檔名，不再靜默以亂碼生效。
   - 兩個 DLL 皆提供各自保存的「CJK 相容漢字正規化」開關（預設開啟，關閉時狀態列加註 `略過相容字`）與「啟用客製化詞庫」開關（預設關閉，實際載入外部客製檔時狀態列加註 `客製`）。
 - **穩定性與防護**：平行背景執行緒例外（如 OOM）可安全傳回主執行緒捕捉；`LoadBoolPref` 嚴格檢查註冊表型別與數值（異常時自動重設預設並彈窗提醒）；大檔分塊轉換會核對實際讀取字元數，若明顯少於選取長度會彈窗警告。
@@ -53,20 +53,20 @@
 | 開啟 `Caps Lock` | 顯示結巴分詞（需先勾選「開啟 Caps Lock 來顯示結巴分詞」，預設關閉，搭配 `Ctrl` + 點擊；限 10 行／200 字元內，超限彈出視窗取消） |
 
 ## 官方詞庫驗證結果
-基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC)（commit `553a897`，2026-12-24），以下 7 份內建官方詞庫與官方回歸測試集皆已完成自動化對拍驗證（含 FMM 與結巴模式、ASCII 前綴地域詞與 ASan/UBSan 記憶體檢測）：
+基於 [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC)（commit `342cfd2`，2026-12-26），以下 7 份內建官方詞庫與官方回歸測試集皆已完成自動化對拍驗證（含 FMM 與結巴模式、ASCII 前綴地域詞與 ASan/UBSan 記憶體檢測）：
 
 | 官方詞庫檔案 | 驗證模式 | 通過數 / 總筆數 | 結果 |
 |---|---|---:|---|
-| `STPhrases.txt` | 純 `S2T` | 49,312 / 49,312 | ✅ 通過 |
+| `STPhrases.txt` | 純 `S2T` | 49,313 / 49,313 | ✅ 通過 |
 | `STCharacters.txt` | 純 `S2T` | 4,013 / 4,013 | ✅ 通過 |
-| `STPhrases_GeneratedFromRegionalPhrases.txt`（非重疊） | 純 `S2T` | 621 / 621 | ✅ 通過 |
+| `STPhrases_GeneratedFromRegionalPhrases.txt` | 純 `S2T` | 621 / 621 | ✅ 通過 |
 | `TSPhrases.txt` | 純 `T2S` | 498 / 498 | ✅ 通過 |
 | `TSCharacters.txt` | 純 `T2S` | 4,148 / 4,148 | ✅ 通過 |
-| `TWPhrases.txt` | `S2TWP`（`Shift`） | 893 / 893¹ | ✅ 通過 |
-| `TWPhrasesRev.txt` | `TW2SP`（`Shift`） | 870 / 870 | ✅ 通過 |
-| **合計** | — | **60,355 / 60,355** | **✅ 通過（見¹）** |
+| `TWPhrases.txt` | `S2TWP`（`Shift`） | 898 / 898¹ | ✅ 通過 |
+| `TWPhrasesRev.txt` | `TW2SP`（`Shift`） | 876 / 876 | ✅ 通過 |
+| **合計** | — | **60,367 / 60,367** | **✅ 通過（見¹）** |
 
-> ¹ `TWPhrases.txt` 以繁體鍵直接輸入為 893 / 893；若先經 `t2s` 轉成簡體再測，僅 `捲積` 一筆因 2 字 `卷积` 未收錄於 `STPhrases.txt`（官方自動補詞腳本略過長度 < 3 的詞），經 `s2t` 轉為 `卷積` 而未命中 `捲積 → 摺積`（與官方 `opencc.js.org` `s2twp` 行為一致）。
+> ¹ `TWPhrases.txt` 以繁體鍵直接輸入為 898 / 898；若先經 `t2s` 轉成簡體再測，僅 `捲積` 一筆因 2 字 `卷积` 未收錄於 `STPhrases.txt`（官方自動補詞腳本略過長度 < 3 的詞），經 `s2t` 轉為 `卷積` 而未命中 `捲積 → 摺積`（與官方 `opencc.js.org` `s2twp` 行為一致）。
 
 | 官方回歸測試集 | 驗證範圍 | 通過數 / 總筆數 | 結果 |
 |---|---|---:|---|
@@ -80,7 +80,7 @@
 > ³ **結巴模式與官方的差異**：官方 `opencc.exe`（內建 `cppjieba`）將 `；`、`「`、`」` 等中文標點一併送入 HMM Viterbi，因浮點下溢（`MIN_DOUBLE = -3.14e100`）導致標點前後的分詞結果改變（例如 `「即時」` → `「即时」`），已向官方回報（[#1560](https://github.com/BYVoid/OpenCC/issues/1560)）。本外掛預設選取「對齊 OpenCC」，會複製此行為與官方結果一致；切換至「外掛標準」或「巨集邏輯」後僅對漢字區間（`0x4E00~0x9FFF`）執行 HMM，不受標點影響。
 
 ## 部署目錄結構（`dictionary/` 全部選配）
-將兩個 DLL 放進 EmEditor 的 `PlugIns\` 目錄，並於「外掛程式 → 自訂外掛程式」掛載即可使用；若有覆寫官方詞庫、客製詞條或使用結巴分詞的需求，再於同層建立 `dictionary\` 子資料夾：
+將兩個 DLL 放進 EmEditor 的 `PlugIns\` 資料夾，並於「外掛程式 → 自訂外掛程式」掛載即可使用；若有覆寫官方詞庫、客製詞條或使用結巴分詞的需求，再於同層建立 `dictionary\` 子資料夾：
 
 ```text
 EmEditor\PlugIns\
@@ -114,7 +114,7 @@ EmEditor\PlugIns\
     └── user.dict.utf8                         # 使用者自訂分詞詞典（永不過濾）
 ```
 
-> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）採單頁緊湊排版（可完整顯示於 `1366 × 768` 解析度且外部詞庫清單無垂直捲軸），提供完整操作與檔案用途說明；選項區第 1 列為「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與右側三選一轉換模式單選圓鈕（「對齊 OpenCC（預設）」／「外掛標準」／「巨集邏輯」，兩個 DLL 各自保存），選取「巨集邏輯」時會自動勾選並鎖定「啟用客製化詞庫」（內建巨集版 `v0.46.2` 區塊 B/E 與三套規則，外部同名檔仍優先覆寫；切回前兩者會恢復原勾選狀態）。第 2 列（S2T／T2S 座標對齊）為「開啟 Caps Lock 來顯示結巴分詞」（預設關閉）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）；`OpenCC_T2S.dll` 另有第 3 列「優先載入 dict.txt.big 結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與「啟用豆腐擴充字」（預設關閉）。底部提供「執行緒」切換選單（預設 `自動（核心 - 2）`，可切換 `全核心`，顯示當下偵測到的邏輯核心數）。工具列按鈕懸浮提示會依 EmEditor 介面語言自動切換（繁中／簡中／英文），圖示全語系共用清晰版繁體「繁」「簡」，屬性視窗標題列亦顯示對應圖示。更換版本（升版或降版）時，選項自動恢復預設值。
+> 外掛屬性對話框（「外掛程式 → 自訂外掛程式 → 屬性」）採單頁緊湊排版（可完整顯示於 `1366 × 768` 解析度且外部詞庫清單無垂直捲軸），提供完整操作與檔案用途說明；選項區第 1 列為「CJK 相容漢字正規化」（預設開啟，關閉時狀態列顯示 `略過相容字`）與右側三選一轉換模式單選圓鈕（「對齊 OpenCC (預設)」／「外掛標準」／「巨集邏輯」，兩個 DLL 各自保存），選取「巨集邏輯」時會自動勾選並鎖定「啟用客製化詞庫」（內建巨集版區塊 B/E 與三套規則，外部同名檔仍優先覆寫；切回前兩者會恢復原勾選狀態）。第 2 列（S2T／T2S 座標對齊）為「開啟 Caps Lock 來顯示結巴分詞」（預設關閉）與「啟用客製化詞庫」（預設關閉，實際載入外部客製檔時狀態列顯示 `客製`）；`OpenCC_T2S.dll` 另有第 3 列「優先載入 dict.txt.big 結巴詞典」（預設關閉，對齊官方 `jieba.dict.utf8` 優先順序）與「啟用豆腐擴充字」（預設關閉）。底部提供「執行緒」切換選單（預設 `自動（核心 - 2）`，可切換 `全核心`，顯示當下偵測到的邏輯核心數）。工具列按鈕懸浮提示會依 EmEditor 介面語言自動切換（繁中／簡中／英文），圖示全語系共用清晰版繁體「繁」「簡」，屬性視窗標題列亦顯示對應圖示。更換版本（升版或降版）時，選項自動恢復預設值。
 
 ### 客製化詞庫格式說明（`*rawPhraseExpandedData.txt` / `*rawExceptionData.txt`）
 - **編碼**：UTF-8（`LF` / `CRLF` 換行皆可）。所有外部詞庫（官方覆寫、客製、相容表、結巴）皆嚴格驗證 UTF-8，非 UTF-8 將取消轉換並彈出警告指出檔名。
@@ -136,11 +136,11 @@ EmEditor\PlugIns\
 
 這個外掛所有的程式碼完全由 Gemini Neon 撰寫，不像巨集版的 JSEE 和 C#，我還自己檢視並修改了一部分程式碼。因為 Antigravity 僅用約兩天，就用完 Pro 版額度，v0.0.6.8~v0.0.7.0 版暫由 Muse 代筆，v0.0.7.1 版起繼續由 Antigravity Orchestrator Gemini 更新與發布。
 
-技術面上，這個外掛徹底取代了過去「JSEE 巨集 + PowerShell/C# + 剪貼簿」的橋接流程，改以純原生 C++17 與 EmEditor Plug-in SDK v26.5.0 直接讀寫記憶體並多執行緒處理（實測 1GB 文字檔約 1.7~2.8 秒即可完成轉換，預設自動保留 2 執行緒，可於屬性切換全核心）。同時直接以明文 UTF-8 將官方 `BYVoid/OpenCC` 基準詞庫（含 `STPhrases_GeneratedFromRegionalPhrases.txt`、`TWPhrases.txt`、`TWPhrasesRev.txt` 與多字同形防護詞）及緊湊型 CJK 相容漢字表內嵌進 DLL，涵蓋 60,355 筆官方詞條（見¹）與 `testcases.json` 測試項目，並仍保留 `dictionary/` 外部覆寫與結巴分詞的彈性。
+技術面上，這個外掛徹底取代了過去「JSEE 巨集 + PowerShell/C# + 剪貼簿」的橋接流程，改以純原生 C++17 與 EmEditor Plug-in SDK v26.5.0 直接讀寫記憶體並多執行緒處理（實測 1GB 文字檔約 1.7~2.8 秒即可完成轉換，預設自動保留 2 執行緒，可於屬性切換全核心）。同時直接以明文 UTF-8 將官方 `BYVoid/OpenCC` 基準詞庫（含 `STPhrases_GeneratedFromRegionalPhrases.txt`、`TWPhrases.txt`、`TWPhrasesRev.txt` 與多字同形防護詞）及緊湊型 CJK 相容漢字表內嵌進 DLL，涵蓋 60,367 筆官方詞條（見¹）與 `testcases.json` 測試項目，並仍保留 `dictionary/` 外部覆寫與結巴分詞的彈性。
 
 發行建置改由 GitHub Actions 以 Windows MSVC x64（`/O2 /MD /GL /LTCG`）編譯並設定中性語言資訊，讓 DLL 體積精簡、相容性佳，也大幅降低防毒軟體誤報機率。
 
 ## 授權與致謝
 - Copyright (c) 2026 skyuns (天匀). Licensed under the **Apache License, Version 2.0**.
-- [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC)（commit `553a897`，2026-12-24）
+- [BYVoid/OpenCC](https://github.com/BYVoid/OpenCC)（commit `342cfd2`，2026-12-26）
 - [Emurasoft/emeditor-plugin-library](https://github.com/Emurasoft/emeditor-plugin-library)（v26.5.0）
