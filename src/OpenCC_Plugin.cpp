@@ -1,7 +1,7 @@
 // ============================================================================
 // OpenCC_Plugin.cpp — Minimal Native Windows x64 EmEditor Plug-in (C++17)
 // Official EmEditor Plug-in SDK v26.5.0 (plugin.h / exports.def)
-// Version: 0.0.8.1
+// Version: 0.0.8.2
 //
 // Compile with:
 //   -DOPENCC_MODE_T2S  -> builds OpenCC_T2S.dll (Traditional TW -> Simplified)
@@ -50,8 +50,8 @@ static constexpr bool kIsT2S = false;
 static constexpr const wchar_t* kPluginSection = L"OpenCC_S2T";
 #endif
 
-static constexpr const wchar_t* kPluginVersionW = L"0.0.8.1";
-static constexpr const char*    kPluginVersionA = "0.0.8.1";
+static constexpr const wchar_t* kPluginVersionW = L"0.0.8.2";
+static constexpr const char*    kPluginVersionA = "0.0.8.2";
 static constexpr const wchar_t* kGithubUrl      = L"https://github.com/skyuns/EmEditor-OpenCC-Plugin";
 static constexpr const wchar_t* kRegValueNormalizeCompat = L"NormalizeCompat";
 static constexpr const wchar_t* kRegValueUseCustomDict   = L"UseCustomDict";
@@ -752,7 +752,7 @@ INT_PTR CALLBACK PropertiesDlgProc(HWND hDlg, UINT uMsg, WPARAM wParam, LPARAM l
                 L"外部詞庫說明 (皆選配，請放於與 DLL 同資料夾的 dictionary\\)",
                 L"外部词库说明 (皆选配，请放于与 DLL 同文件夹的 dictionary\\)"
             ));
-            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.8.1");
+            SetDlgItemTextW(hDlg, IDC_LBL_VERSION, L"OpenCC Plugin v0.0.8.2");
             SetDlgItemTextW(hDlg, IDC_LNK_GITHUB, L"GitHub");
             SetDlgItemTextW(hDlg, IDC_LBL_THREADS, PickLang(lid, L"Threads:", L"執行緒：", L"线程："));
             {
@@ -1475,6 +1475,24 @@ void RunPluginConversion(HWND hwndView) {
         // macro-version semantics). Plain click never triggers this.
         if (isCtrl && isCapsLockOn && engine->effectiveJieba &&
             LoadCapsSegmentPref(hwndView)) {
+            POINT_PTR sTop = { 0, 0 }, sBot = { 0, 0 };
+            Editor_GetSelStart(hwndView, POS_LOGICAL_W, &sTop);
+            Editor_GetSelEnd(hwndView, POS_LOGICAL_W, &sBot);
+            const bool hasPreSel = (sTop.y != sBot.y || sTop.x != sBot.x);
+            if (hasPreSel) {
+                const INT_PTR preLines = sBot.y - sTop.y + 1;
+                const UINT_PTR preLen = static_cast<UINT_PTR>(SNDMSG(hwndView, EE_GET_SEL_LENGTH, 201ULL, 0));
+                if (preLines > 10 || preLen > 200ULL) {
+                    const wchar_t* limitMsg = PickLang(
+                        langId,
+                        L"Jieba segmentation display is limited to 10 lines / 200 characters; cancelled.",
+                        L"結巴分詞顯示限制為 10 行／200 字元以內，已取消。",
+                        L"结巴分词显示限制为 10 行／200 字符以内，已取消。"
+                    );
+                    MessageBoxW(hwndView, limitMsg, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                    return;
+                }
+            }
             opencc_ee::U16Buffer segBuf;
             size_t segLen = ReadSelectionU16(hwndView, segBuf);
             if (segLen == 0) {
@@ -1567,6 +1585,35 @@ void RunPluginConversion(HWND hwndView) {
                     ), 0);
                     return;
                 }
+            }
+        }
+
+        // Fast View mode: read-only in v26.3, editable in v26.4+.
+        // Check version only when Fast View is active (0 ms); allow only <= 10 lines / 200 chars on v26.4+.
+        if (Editor_Info(hwndView, EI_GET_FAST_VIEW, 0) != 0) {
+            const UINT eeVer = Editor_GetVersion(hwndView);
+            if (eeVer > 0 && eeVer < 264000U) {
+                const wchar_t* fvRoMsg = PickLang(
+                    langId,
+                    L"Fast View mode is read-only in EmEditor v26.3 and cannot be edited.\n\nPlease click \"Turn off Fast View mode\" first, or update to EmEditor v26.4 or later.",
+                    L"EmEditor 26.3 的快速檢視模式為唯讀，無法進行轉換。\n\n請先「關閉快速檢視模式」後再試，或更新至 EmEditor 26.4 以上版本。",
+                    L"EmEditor 26.3 的快速查看模式为只读，无法进行转换。\n\n请先“关闭快速查看模式”后再试，或更新至 EmEditor 26.4 及以上版本。"
+                );
+                MessageBoxW(hwndView, fvRoMsg, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                return;
+            }
+            const INT_PTR fvLines = ptBottom.y - ptTop.y + 1;
+            const bool fvBlocked = (fvLines > 10) ||
+                                   (static_cast<UINT_PTR>(SNDMSG(hwndView, EE_GET_SEL_LENGTH, 201ULL, 0)) > 200ULL);
+            if (fvBlocked) {
+                const wchar_t* fvMsg = PickLang(
+                    langId,
+                    L"Conversion in Fast View mode is limited to 10 lines / 200 characters.\n\nPlease select a smaller range, or click \"Turn off Fast View mode\" first.",
+                    L"快速檢視模式下的轉換限制為 10 行／200 字元以內。\n\n請縮小選取範圍，或先「關閉快速檢視模式」後再試。",
+                    L"快速查看模式下的转换限制为 10 行／200 字符以内。\n\n请缩小选取范围，或先“关闭快速查看模式”后再试。"
+                );
+                MessageBoxW(hwndView, fvMsg, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                return;
             }
         }
 
@@ -1930,10 +1977,20 @@ void RunPluginConversion(HWND hwndView) {
                 }
 
                 const INT_PTR selectedLines = ptBottom.y - ptTop.y + 1;
-                const int64_t SAFE_CHAR_LIMIT = 336000000LL;
-                const int64_t SINGLE_CHUNK_LIMIT = 180000000LL;
+                const int64_t SAFE_CHAR_LIMIT = 504000000LL;
+                const int64_t SINGLE_CHUNK_LIMIT = 200000000LL;
 
                 UINT_PTR estLen = static_cast<UINT_PTR>(SNDMSG(hwndView, EE_GET_SEL_LENGTH, 0, 0));
+                if (selectedLines == 1 && static_cast<int64_t>(estLen) > SAFE_CHAR_LIMIT) {
+                    const wchar_t* lineMsg = PickLang(
+                        langId,
+                        L"The selected single line exceeds the safety limit (~1 GB UTF-16).\nConversion was aborted to prevent out-of-memory freezing.",
+                        L"選取的單一邏輯行超過安全上限 (約 1 GB UTF-16)。\n為避免記憶體不足導致卡死，已中止轉換。",
+                        L"选取的单一逻辑行超过安全上限 (约 1 GB UTF-16)。\n为避免内存不足导致卡死，已中止转换。"
+                    );
+                    MessageBoxW(hwndView, lineMsg, L"OpenCC Plugin", MB_OK | MB_ICONWARNING);
+                    return;
+                }
                 std::vector<LineChunk> chunkList;
 
                 if (estLen > 0 && static_cast<int64_t>(estLen) <= SINGLE_CHUNK_LIMIT) {
@@ -1941,7 +1998,7 @@ void RunPluginConversion(HWND hwndView) {
                 } else {
                     int64_t numChunks = 1;
                     if (estLen > 0) {
-                        int64_t divisor = (static_cast<int64_t>(estLen) > 360000000LL) ? 240000000LL : 180000000LL;
+                        int64_t divisor = (static_cast<int64_t>(estLen) > 400000000LL) ? 400000000LL : 200000000LL;
                         numChunks = std::max<int64_t>(1, (static_cast<int64_t>(estLen) + divisor - 1) / divisor);
                     } else {
                         if (selectedLines <= 2000) numChunks = std::max<int64_t>(1, (selectedLines + 399) / 400);
