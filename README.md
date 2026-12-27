@@ -156,7 +156,7 @@ EmEditor\PlugIns\
 
 這個外掛所有的程式碼完全由 Gemini Neon 撰寫，不像巨集版的 JSEE 和 C#，我還自己檢視並修改了一部分程式碼。因為 Antigravity 僅用約兩天，就用完 Pro 版額度，v0.0.6.8~v0.0.7.0 版暫由 Muse 代筆，v0.0.7.1 版起繼續由 Antigravity Orchestrator Gemini 更新與發布。
 
-技術面上，這個外掛徹底取代了過去「JSEE 巨集 + PowerShell/C# + 剪貼簿」的橋接流程，改以純原生 C++17 與 EmEditor Plug-in SDK v26.5.0 直接讀寫記憶體並多執行緒處理（實測 1GB 文字檔約 1.57~2.44 秒即可完成轉換，採 GCC 16 執行緒／400M 字元分塊之保底數據：繁轉簡 1.57s、簡轉繁 1.71s、結巴模式 2.39~2.44s；預設自動保留 2 執行緒，可於屬性切換全核心）。同時直接以明文 UTF-8 將官方 `BYVoid/OpenCC` 基準詞庫（含 `STPhrases_GeneratedFromRegionalPhrases.txt`、`TWPhrases.txt`、`TWPhrasesRev.txt` 與多字同形防護詞）及緊湊型 CJK 相容漢字表內嵌進 DLL，涵蓋 60,369 筆官方詞條（見¹）與 `testcases.json` 測試項目，並仍保留 `dictionary/` 外部覆寫與結巴分詞的彈性。
+技術面上，這個外掛徹底取代了過去「JSEE 巨集 + PowerShell/C# + 剪貼簿」的橋接流程，改以純原生 C++17 與 EmEditor Plug-in SDK v26.5.0 直接讀寫記憶體並多執行緒處理（實測 1GB 文字檔約 1.5～2.3 秒即可完成轉換，預設自動保留 2 執行緒，可於屬性切換全核心）。同時直接以明文 UTF-8 將官方 `BYVoid/OpenCC` 基準詞庫及緊湊型 CJK 相容漢字表內嵌進 DLL，涵蓋 60,369 筆官方詞條（見¹）與 `testcases.json` 測試項目，並仍保留 `dictionary/` 外部覆寫與結巴分詞的彈性。
 
 發行建置改由 GitHub Actions 以 Windows MSVC x64（`/O2 /MD /GL /LTCG`）編譯並設定中性語言資訊，讓 DLL 體積精簡、相容性佳，也大幅降低防毒軟體誤報機率。
 
