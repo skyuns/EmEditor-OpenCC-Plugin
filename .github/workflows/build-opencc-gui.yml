@@ -19,10 +19,7 @@ jobs:
           arch: x64
       - name: Build OpenCC GUI (x64)
         shell: cmd
-        run: |
-          cd tools\opencc-gui
-          rc /nologo /fo OpenCC_GUI.res OpenCC_GUI.rc
-          cl /nologo /std:c++17 /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE OpenCC_GUI.cpp OpenCC_GUI.res /Fe:..\..\OpenCC_GUI.exe /link /SUBSYSTEM:WINDOWS
+        run: cl /nologo /std:c++17 /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE tools\opencc-gui\OpenCC_GUI.cpp /Fe:OpenCC_GUI.exe /link /SUBSYSTEM:WINDOWS
       - uses: actions/upload-artifact@v4
         with:
           name: OpenCC-GUI-msvc-x64
