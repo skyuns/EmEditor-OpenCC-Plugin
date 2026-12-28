@@ -14,6 +14,7 @@ BEGIN
             VALUE "FileDescription", "OpenCC Convert Tool"
             VALUE "FileVersion", "0.0.7.0"
             VALUE "InternalName", "OpenCC_GUI"
+            VALUE "LegalCopyright", "Copyright (C) 2026 skyuns"
             VALUE "OriginalFilename", "OpenCC_GUI.exe"
             VALUE "ProductName", "OpenCC Convert Tool"
             VALUE "ProductVersion", "0.0.7.0"
