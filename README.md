@@ -144,6 +144,16 @@ EmEditor\PlugIns\
   - **`*rawPhraseExpandedData.txt`（區塊 B）**：優先於官方 `STPhrases.txt` / `TSPhrases.txt` 載入，但仍會經過後續 `TWVariants` / `TWPhrases`（例如 S2TW 下 `里头	裏頭` 會再轉成 `裡頭`）。
   - **`*rawExceptionData.txt`（區塊 E）**：最高優先，直接鎖定最終輸出，不受 `TWVariants` / `TWPhrases` 與 `mmseg` 邊界守衛影響（例如 S2TW 下 `里面	裏面` 維持 `裏面`）。
 
+## OpenCC 檔案轉換工具（GUI）
+
+![OpenCC 檔案轉換工具](./tools/opencc-gui/OpenCC_GUI.png)
+
+`tools/opencc-gui/` 附有一個獨立的 Windows 圖形介面工具 `OpenCC_GUI.exe`，供不使用 EmEditor、或想直接轉換整個文字檔的人使用。它本身不包含轉換引擎與詞庫，而是呼叫同一資料夾中的官方 `opencc.exe` 完成轉換；因此使用前須先準備官方 OpenCC，並將 `OpenCC_GUI.exe` 放進 `opencc.exe` 所在的 `bin` 資料夾。轉換結果、詞庫內容與速度，均取決於所搭配的 OpenCC 版本，並非使用本外掛內建的轉換引擎。
+
+介面不使用下拉選單，23 種轉換模式全部攤開以單選按鈕呈現：上方藍色區域為簡體與繁體（台灣）之間常用的 8 種模式，包括一般轉換、地域用詞及結巴分詞；下方則依地域排列其餘 15 種模式，只顯示設定檔名。左側列出目前資料夾中的文字檔，右側預覽前十行，並自動偵測 UTF-8、Big5、GBK／GB18030 及 UTF-16（含無 BOM）等編碼，方便先確認原文是繁體或簡體，再選擇轉換方向。檔案可由清單 Ctrl／Shift 多選、瀏覽選取或直接拖放，支援批次轉換；輸出檔會加上模式後綴並放在原檔案旁，同名時自動編號、不覆蓋既有檔案，新產生的檔案也會以淺綠色標示。
+
+為避免誤轉程式碼、設定檔或二進位檔，本工具只接受 `.txt`、`.text`、`.log`、`.md`、`.srt` 五種文字檔副檔名。介面支援繁體中文、简体中文與 English，並可選擇是否將每次轉換的時間、模式、檔名與耗時記錄到 `OpenCC_GUI.log`。常用模式排列固定，不提供介面客製化；如需調整，可將隨附原始碼交給 AI 或熟悉程式的人修改後重新編譯。本工具由 Muse 依需求自動生成、編譯並驗證，目前版本為 v0.0.8.0，zip 壓縮包 VirusTotal 檢查結果為 0/67。
+
 ## 建置方式
 - **Windows MSVC x64（推薦）**：透過 `.github/workflows/build-msvc.yml` 在 GitHub Actions（手動 `workflow_dispatch` 觸發）以 `/O2 /MD /GL /LTCG` 建置上傳 Artifacts。
   - 若極少數全新 Windows 環境缺少執行庫，請安裝 Microsoft Visual C++ 2015~2022 Redistributable (x64)。
