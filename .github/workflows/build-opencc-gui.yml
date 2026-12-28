@@ -1,0 +1,29 @@
+name: Build OpenCC GUI (MSVC x64)
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - test/opencc-gui-workflow
+    paths:
+      - 'tools/opencc-gui/**'
+      - '.github/workflows/build-opencc-gui.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - name: Build OpenCC GUI (x64)
+        shell: cmd
+        run: |
+          rc /nologo /I tools\opencc-gui /fo tools\opencc-gui\OpenCC_GUI.res tools\opencc-gui\OpenCC_GUI.rc
+          cl /nologo /std:c++17 /O2 /EHsc /utf-8 /DUNICODE /D_UNICODE tools\opencc-gui\OpenCC_GUI.cpp tools\opencc-gui\OpenCC_GUI.res /Fe:OpenCC_GUI.exe /link /SUBSYSTEM:WINDOWS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OpenCC-GUI-msvc-x64
+          path: OpenCC_GUI.exe
+          if-no-files-found: error
