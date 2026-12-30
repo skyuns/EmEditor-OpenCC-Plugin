@@ -153,11 +153,11 @@ EmEditor\PlugIns\
 
 ![OpenCC 檔案轉換工具](./tools/opencc-gui/OpenCC_GUI.png)
 
-`tools/opencc-gui/` 附有一個獨立的 Windows 圖形介面工具 `OpenCC_GUI.exe`，供不使用 EmEditor、或想直接轉換整個文字檔的人使用。它本身不包含轉換引擎與詞庫，而是呼叫同一資料夾中的官方 `opencc.exe` 完成轉換；因此使用前須先準備官方 OpenCC，並將 `OpenCC_GUI.exe` 放進 `opencc.exe` 所在的 `bin` 資料夾。轉換結果、詞庫內容與速度，均取決於所搭配的 OpenCC 版本，並非使用本外掛內建的轉換引擎。
+`tools/opencc-gui/` 附有一個獨立的 Windows 圖形介面工具 `OpenCC_GUI.exe`，供不使用 EmEditor、或想直接轉換整個文字檔的人使用。它本身不包含轉換引擎與詞庫，支援雙引擎：官方 `opencc.exe` 與 [OpenCC-Plus](https://github.com/skyuns/OpenCC-Plus) 的 `opencc-plus.exe`。程式會依序偵測同一資料夾中的 `opencc-plus.exe`、`opencc+.exe`、`opencc.exe`，優先呼叫先找到的那一個，標題列與左下角顯示目前引擎名稱、版本與日期；使用前須先準備官方 OpenCC，並將 `OpenCC_GUI.exe` 放進引擎所在的 `bin` 資料夾。轉換結果、詞庫內容與速度，均取決於所搭配的引擎版本，並非使用本外掛內建的轉換引擎。搭配 OpenCC-Plus 多執行緒轉換明顯較快：依 OpenCC-Plus 專案實測（1 GB 文字檔，轉換結果與官方相同），`tw2s` 官方 dev62 平均 13.64 秒、OpenCC Plus 0.0.5.0 平均 1.74 秒，約 7.9 倍；`tw2sp_jieba` 官方平均 213.31 秒、OpenCC Plus 平均 4.57 秒，約 46.7 倍，實際速度依模式、核心數與檔案內容而定。
 
 介面不使用下拉選單，23 種轉換模式全部攤開以單選按鈕呈現：上方藍色區域為簡體與繁體（台灣）之間常用的 8 種模式，包括一般轉換、地域用詞及結巴分詞；下方則依地域排列其餘 15 種模式，只顯示設定檔名。左側列出目前資料夾中的文字檔，右側預覽前十行，並自動偵測 UTF-8、Big5、GBK／GB18030 及 UTF-16（含無 BOM）等編碼，方便先確認原文是繁體或簡體，再選擇轉換方向。檔案可由清單 Ctrl／Shift 多選、瀏覽選取或直接拖放，支援批次轉換；輸出檔會加上模式後綴並放在原檔案旁，同名時自動編號、不覆蓋既有檔案，新產生的檔案也會以淺綠色標示。
 
-為避免誤轉程式碼、設定檔或二進位檔，本工具只接受 `.txt`、`.text`、`.log`、`.md`、`.srt` 五種文字檔副檔名。介面支援繁體中文、简体中文與 English，並可選擇是否將每次轉換的時間、模式、檔名與耗時記錄到 `OpenCC_GUI.log`。常用模式排列固定，不提供介面客製化；如需調整，可將隨附原始碼交給 AI 或熟悉程式的人修改後重新編譯。本工具由 Muse 依需求自動生成、編譯並驗證，目前版本為 v0.0.8.0，zip 壓縮包 VirusTotal 檢查結果為 0/67。
+為避免誤轉程式碼、設定檔或二進位檔，本工具只接受 `.txt`、`.text`、`.log`、`.md`、`.srt` 五種文字檔副檔名。介面支援繁體中文、简体中文與 English，並可選擇是否將每次轉換的時間、模式、引擎名稱與版本、檔名與耗時記錄到 `OpenCC_GUI.log`。常用模式排列固定，不提供介面客製化；如需調整，可將隨附原始碼交給 AI 或熟悉程式的人修改後重新編譯，或使用 [OpenCC-Plus](https://github.com/skyuns/OpenCC-Plus)。本 GUI 簡易版全部由 Muse 自主完成：邏輯程式碼 + 圖示 + 編譯 + 說明文件，作者只出想法與版面糾正，未出力寫程式，Muse 做程式的時候作者還一直打擾。目前版本為 v0.0.8.3，zip 壓縮包 VirusTotal 檢查結果為 0/68。
 
 ## 後記
 原本只是讓 Antigravity Gemini Neon 提供一版初步的外掛程式測試可行性後就停止，不過因為效果出乎意料的好，就繼續讓 Gemini Neon 做下去。

@@ -1,4 +1,4 @@
-// OpenCC GUI 0.0.8.0 - a small Windows front-end for opencc.exe
+// OpenCC GUI 0.0.8.3 - a small Windows front-end for OpenCC engines
 // Pick a text file (.txt/.text/.log/.md/.srt), pick one of 23 modes, convert.
 // https://github.com/skyuns/EmEditor-OpenCC-Plugin
 // No dropdowns: all modes are radio buttons laid out flat. Common
@@ -7,8 +7,9 @@
 // File list shows 10 entries; right pane previews the first 10 lines,
 // reading at most 32 KB and truncating long lines, so a huge file
 // (even a 1 GB single line) cannot hang the preview.
-// Place beside opencc.exe (its bin folder). Output keeps the input
-// extension: name_<cfg>.txt, then name_<cfg>_1.txt, _2, ... (never
+// Place beside the engine (official bin folder). Engine detection
+// order in that folder: opencc-plus.exe, opencc+.exe, opencc.exe.
+// Output keeps the input extension: name_<cfg>.txt, then name_<cfg>_1.txt, _2, ... (never
 // overwrites). Optional log checkbox appends to OpenCC_GUI.log
 // (file names only, no paths). Files newer than the last conversion
 // run are tinted light green in the list.
@@ -28,6 +29,7 @@
 #pragma comment(lib, "comdlg32.lib")
 #pragma comment(lib, "shell32.lib")
 #pragma comment(lib, "shlwapi.lib")
+#pragma comment(lib, "version.lib")
 
 static const wchar_t* kCfg[23] = {
     L"s2t", L"s2tw", L"s2twp", L"s2hk",
@@ -67,6 +69,8 @@ struct Strings {
     const wchar_t* clear;
     const wchar_t* logLabel;
     const wchar_t* footer;
+    const wchar_t* engineFmt; // %s engine file name, or noEngine
+    const wchar_t* noEngine;
     const wchar_t* mode[23];
 };
 
@@ -79,16 +83,16 @@ static const Strings kStr[3] = {
         L"開始轉換", L"開啟輸出資料夾",
         L"就緒。請選擇檔案與模式。",
         L"請先選擇一個文字檔。",
-        L"找不到 opencc.exe，請把本程式放在 opencc.exe 同一資料夾。",
+        L"找不到轉換引擎（opencc-plus.exe / opencc+.exe / opencc.exe），請把本程式放在引擎同一資料夾（官方 bin 資料夾）。",
         L"正在進行轉換…",
         L"%s 轉換成功！耗時 %s 秒。輸出檔案：%s",
         L"轉換失敗（結束碼 %lu）。",
         L"輸出檔名自動加後綴，同名不覆蓋。",
         L"常用模式", L"其他模式",
-        L"預覽（前十行）", L"v0.0.8.0",
+        L"預覽（前十行）", L"v0.0.8.3",
         L"%d 個檔案（批次轉換）", L"批次完成：成功 %d 個，失敗 %d 個，耗時 %s 秒。",
         L"資料夾下的文字檔清單", L"拖曳的檔案清單（批次）", L"清除",
-        L"紀錄", L"OpenCC 檔案轉換工具 v0.0.8.0",
+        L"紀錄", L"OpenCC 檔案轉換工具 v0.0.8.3", L"引擎：%s", L"無引擎",
         { L"簡轉繁", L"簡轉繁(台)", L"簡轉繁(台)、地域用詞", L"簡轉繁(港)",
           L"簡轉繁、結巴分詞", L"簡轉繁(台)、結巴分詞",
           L"簡轉繁(台)、地域用詞、結巴分詞", L"簡轉繁(港)、結巴分詞",
@@ -107,16 +111,16 @@ static const Strings kStr[3] = {
         L"开始转换", L"打开输出文件夹",
         L"就绪。请选择文件与模式。",
         L"请先选择一个文本文件。",
-        L"找不到 opencc.exe，请把本程序放在 opencc.exe 同一文件夹。",
+        L"找不到转换引擎（opencc-plus.exe / opencc+.exe / opencc.exe），请把本程序放在引擎同一文件夹（官方 bin 文件夹）。",
         L"正在进行转换…",
         L"%s 转换成功！耗时 %s 秒。输出文件：%s",
         L"转换失败（结束码 %lu）。",
         L"输出文件名自动加后缀，同名不覆盖。",
         L"常用模式", L"其他模式",
-        L"预览（前十行）", L"v0.0.8.0",
+        L"预览（前十行）", L"v0.0.8.3",
         L"%d 个文件（批量转换）", L"批量完成：成功 %d 个，失败 %d 个，耗时 %s 秒。",
         L"文件夹下的文本文件列表", L"拖放的文件列表（批量）", L"清除",
-        L"记录", L"OpenCC 文件转换工具 v0.0.8.0",
+        L"记录", L"OpenCC 文件转换工具 v0.0.8.3", L"引擎：%s", L"无引擎",
         { L"简转繁", L"简转繁(台)", L"简转繁(台)、地域用词", L"简转繁(港)",
           L"简转繁、结巴分词", L"简转繁(台)、结巴分词",
           L"简转繁(台)、地域用词、结巴分词", L"简转繁(港)、结巴分词",
@@ -135,16 +139,16 @@ static const Strings kStr[3] = {
         L"Convert", L"Open output folder",
         L"Ready. Choose a file and a mode.",
         L"Please choose a text file first.",
-        L"opencc.exe not found. Put this program in the same folder as opencc.exe.",
+        L"No conversion engine found (opencc-plus.exe / opencc+.exe / opencc.exe). Put this program in the same folder as the engine (the official bin folder).",
         L"Converting…",
         L"%s converted successfully! Time: %s sec. Output: %s",
         L"Conversion failed (exit code %lu).",
         L"Output gets a suffix; existing files are never overwritten.",
         L"Common modes", L"Other modes",
-        L"Preview (first 10 lines)", L"v0.0.8.0",
+        L"Preview (first 10 lines)", L"v0.0.8.3",
         L"%d files (batch)", L"Batch done: %d succeeded, %d failed, %s sec.",
         L"Text files in folder", L"Dropped files (batch)", L"Clear",
-        L"Log", L"OpenCC Convert Tool v0.0.8.0",
+        L"Log", L"OpenCC Convert Tool v0.0.8.3", L"Engine: %s", L"no engine",
         { L"S to T", L"S to T (TW)", L"S to T (TW), regional", L"S to T (HK)",
           L"S to T, Jieba", L"S to T (TW), Jieba",
           L"S to T (TW), regional, Jieba", L"S to T (HK), Jieba",
@@ -191,6 +195,10 @@ static std::wstring g_previewPath;
 static std::wstring g_previewEncoding; // detected, for the preview label
 static std::wstring g_exeDir;
 static std::wstring g_lastOutput;
+static std::wstring g_enginePath; // full path, empty if none found
+static std::wstring g_engineName; // file name only, for display
+static std::wstring g_engineVersion; // from the exe version resource
+static std::wstring g_engineDate;    // engine file date, YYYY-MM-DD
 static std::vector<std::wstring> g_batch; // >1: batch convert these
 static bool g_settingText = false;        // programmatic edit change
 static int g_batchSource = 0; // 0 none, 1 dropped/browse, 2 list Ctrl-select
@@ -265,9 +273,172 @@ static int SelectedMode() {
     return 1; // s2tw
 }
 
+
+// Engine build date from the PE header TimeDateStamp (UTC), so
+// copying or re-extracting the engine cannot change the date shown
+// the way its last-write time would. Returns false when the header
+// is missing or the stamp is implausible (zero / reproducible-build
+// hash), leaving the caller to fall back to the file time.
+static bool ReadPeBuildDate(std::wstring& out) {
+    HANDLE h = CreateFileW(g_enginePath.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ok = false;
+    BYTE dos[64] = {};
+    DWORD got = 0;
+    LONG peOff = 0;
+    if (ReadFile(h, dos, sizeof(dos), &got, nullptr) &&
+        got == sizeof(dos) && dos[0] == 'M' && dos[1] == 'Z') {
+        memcpy(&peOff, dos + 0x3C, sizeof(peOff));
+    }
+    BYTE pe[24] = {}; // signature + COFF header
+    if (peOff > 0 && peOff < 1024 * 1024 &&
+        SetFilePointer(h, peOff, nullptr, FILE_BEGIN) !=
+            INVALID_SET_FILE_POINTER &&
+        ReadFile(h, pe, sizeof(pe), &got, nullptr) &&
+        got == sizeof(pe) && pe[0] == 'P' && pe[1] == 'E' &&
+        pe[2] == 0 && pe[3] == 0) {
+        DWORD ts = 0;
+        memcpy(&ts, pe + 8, sizeof(ts)); // TimeDateStamp
+        // Plausible build dates only: 2000-01-01 .. 2100-01-01 UTC.
+        if (ts >= 946684800u && ts < 4102444800u) {
+            ULONGLONG ft64 = ((ULONGLONG)ts + 11644473600ull) * 10000000ull;
+            FILETIME ft{};
+            ft.dwLowDateTime = (DWORD)ft64;
+            ft.dwHighDateTime = (DWORD)(ft64 >> 32);
+            SYSTEMTIME st{};
+            if (FileTimeToSystemTime(&ft, &st)) {
+                wchar_t buf[32];
+                wsprintfW(buf, L"%04d-%02d-%02d",
+                          st.wYear, st.wMonth, st.wDay);
+                out = buf;
+                ok = true;
+            }
+        }
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+// Engine version from its version resource (FileVersion, else
+// ProductVersion, else the fixed file version) and build date from
+// the PE header, falling back to the file's last-write time.
+// Either may stay empty.
+static void ReadEngineInfo() {
+    g_engineVersion.clear();
+    g_engineDate.clear();
+    if (!ReadPeBuildDate(g_engineDate)) {
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (GetFileAttributesExW(g_enginePath.c_str(),
+                                 GetFileExInfoStandard, &fad)) {
+            FILETIME local{};
+            SYSTEMTIME st{};
+            if (FileTimeToLocalFileTime(&fad.ftLastWriteTime, &local) &&
+                FileTimeToSystemTime(&local, &st)) {
+                wchar_t buf[32];
+                wsprintfW(buf, L"%04d-%02d-%02d",
+                          st.wYear, st.wMonth, st.wDay);
+                g_engineDate = buf;
+            }
+        }
+    }
+    DWORD handle = 0;
+    DWORD size = GetFileVersionInfoSizeW(g_enginePath.c_str(), &handle);
+    if (!size) return;
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(g_enginePath.c_str(), 0, size, data.data()))
+        return;
+    struct LangCp { WORD lang; WORD cp; }* trans = nullptr;
+    UINT transLen = 0;
+    if (VerQueryValueW(data.data(), L"\\VarFileInfo\\Translation",
+                       (void**)&trans, &transLen) && transLen >= sizeof(LangCp)) {
+        const wchar_t* keys[2] = { L"FileVersion", L"ProductVersion" };
+        for (int k = 0; k < 2 && g_engineVersion.empty(); k++) {
+            wchar_t sub[96];
+            wsprintfW(sub, L"\\StringFileInfo\\%04x%04x\\%s",
+                      trans[0].lang, trans[0].cp, keys[k]);
+            wchar_t* val = nullptr;
+            UINT valLen = 0;
+            if (VerQueryValueW(data.data(), sub, (void**)&val, &valLen) &&
+                val && valLen > 1) {
+                std::wstring v(val, valLen - 1);
+                size_t b = v.find_first_not_of(L" \t");
+                size_t e = v.find_last_not_of(L" \t");
+                if (b != std::wstring::npos) g_engineVersion = v.substr(b, e - b + 1);
+            }
+        }
+    }
+    if (g_engineVersion.empty()) {
+        VS_FIXEDFILEINFO* ffi = nullptr;
+        UINT ffiLen = 0;
+        if (VerQueryValueW(data.data(), L"\\", (void**)&ffi, &ffiLen) && ffi) {
+            wchar_t buf[64];
+            wsprintfW(buf, L"%u.%u.%u.%u",
+                      HIWORD(ffi->dwFileVersionMS), LOWORD(ffi->dwFileVersionMS),
+                      HIWORD(ffi->dwFileVersionLS), LOWORD(ffi->dwFileVersionLS));
+            g_engineVersion = buf;
+        }
+    }
+}
+
+// Engine detection, same folder first, in this order:
+// opencc-plus.exe -> opencc+.exe -> opencc.exe. The official
+// opencc.exe is also accepted from PATH as before.
+static bool DetectEngine() {
+    static const wchar_t* kEngines[3] = {
+        L"opencc-plus.exe", L"opencc+.exe", L"opencc.exe"
+    };
+    for (int i = 0; i < 3; i++) {
+        std::wstring cand = g_exeDir + L"\\" + kEngines[i];
+        if (PathFileExistsW(cand.c_str())) {
+            g_enginePath = cand;
+            g_engineName = kEngines[i];
+            ReadEngineInfo();
+            return true;
+        }
+    }
+    wchar_t found[MAX_PATH] = {};
+    if (SearchPathW(nullptr, L"opencc.exe", nullptr, MAX_PATH, found, nullptr)) {
+        g_enginePath = found;
+        g_engineName = L"opencc.exe";
+        ReadEngineInfo();
+        return true;
+    }
+    g_enginePath.clear();
+    g_engineName.clear();
+    g_engineVersion.clear();
+    g_engineDate.clear();
+    return false;
+}
+
+static std::wstring EngineLabel() {
+    const Strings& s = kStr[g_lang];
+    if (g_engineName.empty()) {
+        wchar_t buf[256];
+        wsprintfW(buf, s.engineFmt, s.noEngine);
+        return buf;
+    }
+    std::wstring detail = g_engineName;
+    if (!g_engineVersion.empty()) detail += L" " + g_engineVersion;
+    if (!g_engineDate.empty()) detail += L" (" + g_engineDate + L")";
+    wchar_t buf[512];
+    wsprintfW(buf, s.engineFmt, detail.c_str());
+    return buf;
+}
+
+static void RefreshEngineDisplay() {
+    const Strings& s = kStr[g_lang];
+    DetectEngine();
+    std::wstring title = std::wstring(s.title) + L" - " + EngineLabel();
+    SetWindowTextW(g_hwnd, title.c_str());
+    std::wstring footer = std::wstring(s.footer) + L"  " + EngineLabel();
+    SetText(IDC_FOOTER, footer.c_str());
+}
+
 static void ApplyLanguage() {
     const Strings& s = kStr[g_lang];
-    SetWindowTextW(g_hwnd, s.title);
+    RefreshEngineDisplay();
     SetText(IDC_FILE_LABEL, s.fileLabel);
     SetText(IDC_BROWSE, s.browse);
     SetText(IDC_REFRESH, s.refresh);
@@ -286,9 +457,8 @@ static void ApplyLanguage() {
         SetText(IDC_FILE_EDIT, label);
         g_settingText = false;
     }
-    SetText(IDC_FOOTER, s.footer);
     SetText(IDC_LOG, s.logLabel);
-    SetText(IDC_STATUS, s.ready);
+    SetText(IDC_STATUS, s.ready); // engine shown in title/footer, not repeated here
     RefreshModeLabels();
 }
 
@@ -725,17 +895,13 @@ static void DoConvert() {
     }
     const wchar_t* cfg = kCfg[SelectedMode()];
 
-    std::wstring opencc = g_exeDir + L"\\opencc.exe";
-    if (!PathFileExistsW(opencc.c_str())) {
-        wchar_t found[MAX_PATH] = {};
-        if (SearchPathW(nullptr, L"opencc.exe", nullptr, MAX_PATH, found, nullptr))
-            opencc = found;
-        else {
-            SetText(IDC_STATUS, s.noOpencc);
-            MessageBoxW(g_hwnd, s.noOpencc, s.title, MB_OK | MB_ICONERROR);
-            return;
-        }
+    RefreshEngineDisplay(); // re-detect: engine may have been added since start
+    if (g_enginePath.empty()) {
+        SetText(IDC_STATUS, s.noOpencc);
+        MessageBoxW(g_hwnd, s.noOpencc, s.title, MB_OK | MB_ICONERROR);
+        return;
     }
+    std::wstring opencc = g_enginePath;
 
     EnableWindow(Ctrl(IDC_CONVERT), FALSE);
     GetSystemTimeAsFileTime(&g_runStart); // outputs newer than this go green
@@ -780,11 +946,14 @@ static void DoConvert() {
             double fsec = std::chrono::duration<double>(
                 std::chrono::steady_clock::now() - fileT0).count();
             SYSTEMTIME st{}; GetLocalTime(&st);
+            std::wstring engineLog = g_engineName;
+            if (!g_engineVersion.empty())
+                engineLog += L" " + g_engineVersion;
             wchar_t line[4096];
             wsprintfW(line,
-                L"[%04d-%02d-%02d %02d:%02d:%02d] %s | %s -> %s | %d.%02d s | %s\r\n",
+                L"[%04d-%02d-%02d %02d:%02d:%02d] %s | %s | %s -> %s | %d.%02d s | %s\r\n",
                 st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
-                cfg, PathFindFileNameW(in.c_str()),
+                cfg, engineLog.c_str(), PathFindFileNameW(in.c_str()),
                 fileOk ? PathFindFileNameW(out.c_str()) : L"-",
                 (int)fsec, (int)((fsec - (int)fsec) * 100),
                 fileOk ? L"OK" : L"FAIL");
@@ -950,9 +1119,13 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         MakeCtrl(L"BUTTON", L"", BS_AUTOCHECKBOX | WS_TABSTOP,
                  M + W - 88, y + 6, 88, 22, IDC_LOG);
         y += 38;
-        MakeCtrl(L"STATIC", L"", SS_LEFT, M, y, 300, 18, IDC_FOOTER);
+        // Footer spans almost the full width (GitHub link right-aligned)
+        // so a long engine name/version/date cannot clip the text
+        // (the "擎" in 引擎 was being eaten); taller box so complex
+        // glyphs are not clipped vertically either.
+        MakeCtrl(L"STATIC", L"", SS_LEFT, M, y, W - 76, 22, IDC_FOOTER);
         HWND url = MakeCtrl(L"STATIC", L"GitHub",
-            SS_LEFT | SS_NOTIFY, M + 304, y, 60, 18, IDC_URL);
+            SS_LEFT | SS_NOTIFY, M + W - 68, y, 68, 22, IDC_URL);
         {   // Underline the URL so it reads as a link; click opens it.
             LOGFONTW lf{};
             GetObjectW(g_font, sizeof(lf), &lf);
@@ -961,7 +1134,7 @@ static LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             if (urlFont) SendMessageW(url, WM_SETFONT, (WPARAM)urlFont, TRUE);
         }
         // (version is part of the footer text at bottom-left)
-        y += 18;
+        y += 22;
         {   // Pane height is measured at runtime, so size the window to
             // the finished layout instead of a fixed client height.
             RECT r{0, 0, 936, y + 10};

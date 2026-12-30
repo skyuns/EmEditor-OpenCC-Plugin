@@ -1,4 +1,4 @@
-OpenCC 檔案轉換工具 v0.0.8.0
+OpenCC 檔案轉換工具 v0.0.8.3
 ==============================
 https://github.com/skyuns/EmEditor-OpenCC-Plugin
 
@@ -8,26 +8,39 @@ https://github.com/skyuns/EmEditor-OpenCC-Plugin
 
 【這是什麼】
 
-這是官方 opencc.exe 的圖形介面外殼，讓使用者不必在命令列輸入
+這是 OpenCC 轉換引擎的圖形介面外殼，讓使用者不必在命令列輸入
 參數，也能選檔案、選轉換模式並完成繁簡轉換。
 
 本程式本身不包含轉換引擎，也不內建詞庫；按下「開始轉換」後，
-它會呼叫同一資料夾中的 opencc.exe，並依所選模式傳入對應的
-設定檔名稱。實際轉換結果、詞庫內容與速度，都取決於使用者
+支援雙引擎：官方 opencc.exe 與 OpenCC-Plus 的
+opencc-plus.exe。它會依序偵測同一資料夾中的引擎：
+opencc-plus.exe、opencc+.exe、opencc.exe，優先呼叫先找到的
+那一個，並依所選
+模式傳入對應的設定檔名稱。標題列與左下角會顯示目前使用
+的引擎名稱、版本與日期；找不到任何引擎時會明確提示。實際轉換結果、詞庫內容與速度，都取決於使用者
 所搭配的 OpenCC 版本。因此，使用前必須先備妥可正常執行的
 OpenCC，本工具無法單獨完成轉換。
+
+若搭配 OpenCC-Plus（https://github.com/skyuns/OpenCC-Plus），
+多執行緒轉換速度明顯較快。依 OpenCC-Plus 專案實測（1 GB
+文字檔，轉換結果與官方相同）：tw2s 官方 dev62 平均 13.64 秒、
+OpenCC Plus 0.0.5.0 平均 1.74 秒，約 7.9 倍；tw2sp_jieba
+官方平均 213.31 秒、OpenCC Plus 平均 4.57 秒，約 46.7 倍。
+實際速度依模式、核心數與檔案內容而定。
 
 【安裝與啟動】
 
 1. 先準備官方 OpenCC，確認其中有 opencc.exe 與各模式所需的
-   設定檔（.json）。
-2. 將 OpenCC_GUI.exe 放進 opencc.exe 所在的資料夾，通常是
+   設定檔（.json）；若有 opencc-plus.exe（或 opencc+.exe），
+   也放進同一資料夾，程式會優先使用它。
+2. 將 OpenCC_GUI.exe 放進引擎所在的資料夾，通常是
    OpenCC 的 bin 資料夾。
 3. 直接執行 OpenCC_GUI.exe，不需安裝，也不需輸入指令。
 
-若找不到 opencc.exe，或所選模式的設定檔不存在，轉換將無法
-進行；請先確認兩個執行檔位於同一資料夾，且 OpenCC 本身
-可以正常運作。
+若找不到任何引擎（opencc-plus.exe / opencc+.exe /
+opencc.exe），或所選模式的設定檔不存在，轉換將無法進行；
+請先確認本程式與引擎位於同一資料夾，且引擎本身可以正常
+運作。
 
 【介面說明】
 
@@ -94,7 +107,8 @@ English，也可以在視窗上方手動切換。
 
 狀態列右側有「紀錄」核取方塊，預設不勾選。勾選後，每次
 轉換都會在同一資料夾的 OpenCC_GUI.log 末尾追加一行，
-記錄時間、模式、輸入檔名、輸出檔名、耗時與成功或失敗；
+記錄時間、模式、引擎名稱與版本（例如 opencc.exe 1.4.2、
+opencc-plus.exe 0.0.5.0）、輸入檔名、輸出檔名、耗時與成功或失敗；
 紀錄只寫檔名，不寫完整路徑。取消勾選後便不再寫入。
 
 【自訂需求】
@@ -102,14 +116,17 @@ English，也可以在視窗上方手動切換。
 常用模式的排列是固定的，介面不提供拖曳排序、增刪模式或
 其他客製化設定，以保持操作簡單、版面穩定。
 
-若需要調整常用模式、文字、顏色或版面，可以把隨附的
-原始碼交給 AI 或熟悉程式的人修改，再重新編譯。
+如需調整，可將隨附原始碼交給 AI 或熟悉程式的人修改後
+重新編譯，或使用 OpenCC-Plus
+（https://github.com/skyuns/OpenCC-Plus）。
 
 【關於本程式】
 
-本程式由 Muse 依使用需求自動生成程式碼、編譯並進行基本
-驗證；v0.0.8.0 的 zip 壓縮包已送交 VirusTotal 檢查，
-結果為 0/67。
+本 GUI 簡易版全部由 Muse 自主完成：邏輯程式碼 + 圖示 +
+編譯 + 說明文件。作者只出想法與版面糾正，未出力寫程式。
+Muse 做程式的時候，作者還一直打擾。
+
+v0.0.8.3 zip 壓縮包已送交 VirusTotal 檢查，結果為 0/68。
 
 原始碼：OpenCC_GUI.cpp、OpenCC_GUI.rc、OpenCC_GUI.ico
 這是單一 Win32 API 程式，除 Windows 系統 DLL 外，
@@ -120,7 +137,7 @@ English，也可以在視窗上方手動切換。
     x86_64-w64-mingw32-clang++ -O2 -std=c++17 -municode -mwindows ^
         -static ^
         -o OpenCC_GUI.exe OpenCC_GUI.cpp OpenCC_GUI.res ^
-        -lcomdlg32 -lshell32 -lshlwapi -lcomctl32
+        -lcomdlg32 -lshell32 -lshlwapi -lcomctl32 -lversion
 
 
 简体中文
@@ -128,26 +145,39 @@ English，也可以在視窗上方手動切換。
 
 【这是什么】
 
-这是官方 opencc.exe 的图形界面外壳，让用户不必在命令行输入
+这是 OpenCC 转换引擎的图形界面外壳，让用户不必在命令行输入
 参数，也能选择文件、选择转换模式并完成繁简转换。
 
 本程序本身不包含转换引擎，也不内置词库；点击“开始转换”后，
-它会调用同一文件夹中的 opencc.exe，并按所选模式传入对应的
-配置文件名。实际转换结果、词库内容与速度，都取决于用户所
+支持双引擎：官方 opencc.exe 与 OpenCC-Plus 的
+opencc-plus.exe。它会依次侦测同一文件夹中的引擎：
+opencc-plus.exe、opencc+.exe、opencc.exe，优先调用先找到的
+那一个，并按所选
+模式传入对应的配置文件名。标题栏与左下角会显示当前使用
+的引擎名称、版本与日期；找不到任何引擎时会明确提示。实际转换结果、词库内容与速度，都取决于用户所
 搭配的 OpenCC 版本。因此，使用前必须先准备好可正常运行的
 OpenCC，本工具无法单独完成转换。
+
+若搭配 OpenCC-Plus（https://github.com/skyuns/OpenCC-Plus），
+多线程转换速度明显较快。依 OpenCC-Plus 项目实测（1 GB
+文本文件，转换结果与官方相同）：tw2s 官方 dev62 平均 13.64 秒、
+OpenCC Plus 0.0.5.0 平均 1.74 秒，约 7.9 倍；tw2sp_jieba
+官方平均 213.31 秒、OpenCC Plus 平均 4.57 秒，约 46.7 倍。
+实际速度依模式、核心数与文件内容而定。
 
 【安装与启动】
 
 1. 先准备官方 OpenCC，确认其中有 opencc.exe 与各模式所需的
-   配置文件（.json）。
-2. 将 OpenCC_GUI.exe 放进 opencc.exe 所在的文件夹，通常是
+   配置文件（.json）；如果有 opencc-plus.exe（或
+   opencc+.exe），也放进同一文件夹，程序会优先使用它。
+2. 将 OpenCC_GUI.exe 放进引擎所在的文件夹，通常是
    OpenCC 的 bin 文件夹。
 3. 直接运行 OpenCC_GUI.exe，无需安装，也无需输入命令。
 
-如果找不到 opencc.exe，或所选模式的配置文件不存在，转换将
-无法进行；请先确认两个可执行文件位于同一文件夹，且 OpenCC
-本身可以正常工作。
+如果找不到任何引擎（opencc-plus.exe / opencc+.exe /
+opencc.exe），或所选模式的配置文件不存在，转换将无法进行；
+请先确认本程序与引擎位于同一文件夹，且引擎本身可以正常
+工作。
 
 【界面说明】
 
@@ -214,7 +244,9 @@ English，也可以在窗口上方手动切换。
 
 状态栏右侧有“记录”复选框，默认不勾选。勾选后，每次转换
 都会在同一文件夹的 OpenCC_GUI.log 末尾追加一行，记录时间、
-模式、输入文件名、输出文件名、耗时与成功或失败；记录只写
+模式、引擎名称与版本（例如 opencc.exe 1.4.2、
+opencc-plus.exe 0.0.5.0）、输入文件名、输出文件名、耗时与成功或失败；
+记录只写
 文件名，不写完整路径。取消勾选后便不再写入。
 
 【自定义需求】
@@ -222,14 +254,17 @@ English，也可以在窗口上方手动切换。
 常用模式的排列是固定的，界面不提供拖曳排序、增删模式或
 其他自定义设置，以保持操作简单、版面稳定。
 
-如果需要调整常用模式、文字、颜色或版面，可以把随附的
-源代码交给 AI 或熟悉程序的人修改，再重新编译。
+如需调整，可将随附源代码交给 AI 或熟悉程序的人修改后
+重新编译，或使用 OpenCC-Plus
+（https://github.com/skyuns/OpenCC-Plus）。
 
 【关于本程序】
 
-本程序由 Muse 按使用需求自动生成代码、编译并进行基本验证；
-v0.0.8.0 的 zip 压缩包已送交 VirusTotal 检查，
-结果为 0/67。
+本 GUI 简易版全部由 Muse 自主完成：逻辑代码 + 图标 +
+编译 + 说明文件。作者只出想法与版面纠正，未出力写程序。
+Muse 做程序的时候，作者还一直打扰。
+
+v0.0.8.3 zip 压缩包已送交 VirusTotal 检查，结果为 0/68。
 
 源代码：OpenCC_GUI.cpp、OpenCC_GUI.rc、OpenCC_GUI.ico
 这是单个 Win32 API 程序，除 Windows 系统 DLL 外，
@@ -240,7 +275,7 @@ v0.0.8.0 的 zip 压缩包已送交 VirusTotal 检查，
     x86_64-w64-mingw32-clang++ -O2 -std=c++17 -municode -mwindows ^
         -static ^
         -o OpenCC_GUI.exe OpenCC_GUI.cpp OpenCC_GUI.res ^
-        -lcomdlg32 -lshell32 -lshlwapi -lcomctl32
+        -lcomdlg32 -lshell32 -lshlwapi -lcomctl32 -lversion
 
 
 English
@@ -248,30 +283,47 @@ English
 
 [What this is]
 
-This is a graphical front end for the official opencc.exe. It lets
+This is a graphical front end for an OpenCC conversion engine. It lets
 you choose files and a conversion mode without typing command-line
 options.
 
 The program contains no conversion engine and no built-in
-dictionaries. When you click Convert, it launches the opencc.exe
-in the same folder and passes it the configuration name for the
-selected mode. Conversion results, dictionary data, and speed
+dictionaries. When you click Convert, it looks in its own folder
+Two engines are supported: the official opencc.exe and
+OpenCC-Plus's opencc-plus.exe. It looks in its own folder
+for an engine in this order -- opencc-plus.exe, opencc+.exe,
+then opencc.exe -- launches the first one found, and passes it
+the configuration name for the selected mode. The title bar
+and bottom-left corner show the engine in use, with its
+version and date; if
+no engine is found, a clear message says so. Conversion results, dictionary data, and speed
 therefore depend on the OpenCC build you pair it with. A working
 OpenCC installation is required; this tool cannot convert text on
 its own.
 
+Paired with OpenCC-Plus (https://github.com/skyuns/OpenCC-Plus),
+multi-threaded conversion is much faster. Per the OpenCC-Plus
+project's measurements (1 GB text file, results identical to the
+official build): tw2s averaged 13.64 s on official dev62 versus
+1.74 s on OpenCC Plus 0.0.5.0 (about 7.9x); tw2sp_jieba averaged
+213.31 s versus 4.57 s (about 46.7x). Actual speed depends on
+the mode, core count, and file content.
+
 [Installation and startup]
 
 1. Prepare an official OpenCC package containing opencc.exe and
-   the configuration files (.json) for the modes you need.
-2. Put OpenCC_GUI.exe in the same folder as opencc.exe, normally
+   the configuration files (.json) for the modes you need. If you
+   have opencc-plus.exe (or opencc+.exe), put it in the same
+   folder too; it will be preferred.
+2. Put OpenCC_GUI.exe in the same folder as the engine, normally
    OpenCC's bin folder.
 3. Run OpenCC_GUI.exe. No installation or commands are required.
 
-If opencc.exe cannot be found, or the selected mode's
-configuration file is missing, conversion cannot proceed. Check
-that both executables are in the same folder and that OpenCC
-itself works.
+If no engine can be found (opencc-plus.exe / opencc+.exe /
+opencc.exe), or the selected mode's configuration file is
+missing, conversion cannot proceed. Check that this program and
+the engine are in the same folder and that the engine itself
+works.
 
 [Interface]
 
@@ -354,7 +406,9 @@ tool, not an all-in-one converter for every file format.
 A Log check box sits at the right end of the status bar and is
 off by default. When it is ticked, each conversion appends one
 line to OpenCC_GUI.log in the same folder, recording the time,
-mode, input file name, output file name, elapsed time, and
+mode, engine name and version (for example opencc.exe 1.4.2 or
+opencc-plus.exe 0.0.5.0), input file name, output file name,
+elapsed time, and
 success or failure. File names only are recorded, not full
 paths. Unticking the box stops further logging.
 
@@ -364,16 +418,18 @@ The common modes are fixed in place. The interface offers no
 drag-to-reorder, add-or-remove, or other customization settings,
 keeping operation simple and the layout stable.
 
-If you want different common modes, wording, colours, or layout,
-give the included source code to an AI or to someone familiar
-with programming, have it changed, and rebuild.
+If you need changes, give the included source code to an AI or
+to someone familiar with programming, have it changed and rebuilt,
+or use OpenCC-Plus (https://github.com/skyuns/OpenCC-Plus).
 
 [About this program]
 
-This program was generated, compiled, and given basic
-verification by Muse in response to the stated requirements.
-The v0.0.8.0 zip package was submitted to VirusTotal and
-scored 0/67.
+This simple GUI was made entirely by Muse on its own: logic
+code, icon, compilation, and documentation. The author only
+supplied ideas and layout corrections and wrote no code -- and
+kept interrupting Muse while it worked.
+
+The v0.0.8.3 zip was checked on VirusTotal: 0/68.
 
 Source: OpenCC_GUI.cpp, OpenCC_GUI.rc, and OpenCC_GUI.ico.
 It is a single Win32 API program with no runtime dependencies
@@ -384,4 +440,4 @@ Build:
     x86_64-w64-mingw32-clang++ -O2 -std=c++17 -municode -mwindows ^
         -static ^
         -o OpenCC_GUI.exe OpenCC_GUI.cpp OpenCC_GUI.res ^
-        -lcomdlg32 -lshell32 -lshlwapi -lcomctl32
+        -lcomdlg32 -lshell32 -lshlwapi -lcomctl32 -lversion

@@ -1,8 +1,8 @@
 1 ICON "OpenCC_GUI.ico"
 
 1 VERSIONINFO
-FILEVERSION 0,0,8,0
-PRODUCTVERSION 0,0,8,0
+FILEVERSION 0,0,8,3
+PRODUCTVERSION 0,0,8,3
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -12,12 +12,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName", "skyuns"
             VALUE "FileDescription", "OpenCC Convert Tool"
-            VALUE "FileVersion", "0.0.8.0"
+            VALUE "FileVersion", "0.0.8.3"
             VALUE "LegalCopyright", "Copyright (C) 2026 skyuns"
             VALUE "InternalName", "OpenCC_GUI"
             VALUE "OriginalFilename", "OpenCC_GUI.exe"
             VALUE "ProductName", "OpenCC Convert Tool"
-            VALUE "ProductVersion", "0.0.8.0"
+            VALUE "ProductVersion", "0.0.8.3"
         END
     END
     BLOCK "VarFileInfo"
