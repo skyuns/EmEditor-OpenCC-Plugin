@@ -11,9 +11,9 @@ https://github.com/skyuns/EmEditor-OpenCC-Plugin
 這是 OpenCC 轉換引擎的圖形介面外殼，讓使用者不必在命令列輸入
 參數，也能選檔案、選轉換模式並完成繁簡轉換。
 
-本程式本身不包含轉換引擎，也不內建詞庫；按下「開始轉換」後，
-支援雙引擎：官方 opencc.exe 與 OpenCC-Plus 的
-opencc-plus.exe。它會依序偵測同一資料夾中的引擎：
+本程式本身不包含轉換引擎，也不內建詞庫；支援雙引擎：官方
+opencc.exe 與 OpenCC-Plus 的 opencc-plus.exe。按下「開始轉換」
+後，它會依序偵測同一資料夾中的引擎：
 opencc-plus.exe、opencc+.exe、opencc.exe，優先呼叫先找到的
 那一個，並依所選
 模式傳入對應的設定檔名稱。標題列與左下角會顯示目前使用
@@ -21,7 +21,7 @@ opencc-plus.exe、opencc+.exe、opencc.exe，優先呼叫先找到的
 所搭配的 OpenCC 版本。因此，使用前必須先備妥可正常執行的
 OpenCC，本工具無法單獨完成轉換。
 
-若搭配 OpenCC-Plus（https://github.com/skyuns/OpenCC-Plus），
+若搭配 OpenCC-Plus (https://github.com/skyuns/OpenCC-Plus),
 多執行緒轉換速度明顯較快。依 OpenCC-Plus 專案實測（1 GB
 文字檔，轉換結果與官方相同）：tw2s 官方 dev62 平均 13.64 秒、
 OpenCC Plus 0.0.5.0 平均 1.74 秒，約 7.9 倍；tw2sp_jieba
@@ -118,7 +118,7 @@ opencc-plus.exe 0.0.5.0）、輸入檔名、輸出檔名、耗時與成功或失
 
 如需調整，可將隨附原始碼交給 AI 或熟悉程式的人修改後
 重新編譯，或使用 OpenCC-Plus
-（https://github.com/skyuns/OpenCC-Plus）。
+(https://github.com/skyuns/OpenCC-Plus).
 
 【關於本程式】
 
@@ -148,9 +148,9 @@ v0.0.8.3 zip 壓縮包已送交 VirusTotal 檢查，結果為 0/68。
 这是 OpenCC 转换引擎的图形界面外壳，让用户不必在命令行输入
 参数，也能选择文件、选择转换模式并完成繁简转换。
 
-本程序本身不包含转换引擎，也不内置词库；点击“开始转换”后，
-支持双引擎：官方 opencc.exe 与 OpenCC-Plus 的
-opencc-plus.exe。它会依次侦测同一文件夹中的引擎：
+本程序本身不包含转换引擎，也不内置词库；支持双引擎：官方
+opencc.exe 与 OpenCC-Plus 的 opencc-plus.exe。点击“开始转换”
+后，它会依次侦测同一文件夹中的引擎：
 opencc-plus.exe、opencc+.exe、opencc.exe，优先调用先找到的
 那一个，并按所选
 模式传入对应的配置文件名。标题栏与左下角会显示当前使用
@@ -158,7 +158,7 @@ opencc-plus.exe、opencc+.exe、opencc.exe，优先调用先找到的
 搭配的 OpenCC 版本。因此，使用前必须先准备好可正常运行的
 OpenCC，本工具无法单独完成转换。
 
-若搭配 OpenCC-Plus（https://github.com/skyuns/OpenCC-Plus），
+若搭配 OpenCC-Plus (https://github.com/skyuns/OpenCC-Plus),
 多线程转换速度明显较快。依 OpenCC-Plus 项目实测（1 GB
 文本文件，转换结果与官方相同）：tw2s 官方 dev62 平均 13.64 秒、
 OpenCC Plus 0.0.5.0 平均 1.74 秒，约 7.9 倍；tw2sp_jieba
@@ -256,7 +256,7 @@ opencc-plus.exe 0.0.5.0）、输入文件名、输出文件名、耗时与成功
 
 如需调整，可将随附源代码交给 AI 或熟悉程序的人修改后
 重新编译，或使用 OpenCC-Plus
-（https://github.com/skyuns/OpenCC-Plus）。
+(https://github.com/skyuns/OpenCC-Plus).
 
 【关于本程序】
 
@@ -288,11 +288,11 @@ you choose files and a conversion mode without typing command-line
 options.
 
 The program contains no conversion engine and no built-in
-dictionaries. When you click Convert, it looks in its own folder
-Two engines are supported: the official opencc.exe and
-OpenCC-Plus's opencc-plus.exe. It looks in its own folder
-for an engine in this order -- opencc-plus.exe, opencc+.exe,
-then opencc.exe -- launches the first one found, and passes it
+dictionaries. Two engines are supported: the official
+opencc.exe and OpenCC-Plus's opencc-plus.exe. When you click
+Convert, it looks in its own folder for an engine in this order
+-- opencc-plus.exe, opencc+.exe, then opencc.exe -- launches
+the first one found, and passes it
 the configuration name for the selected mode. The title bar
 and bottom-left corner show the engine in use, with its
 version and date; if
