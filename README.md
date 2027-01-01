@@ -43,6 +43,15 @@
 | 客製化語法、視界、詞彙邏輯 | ✅ 支援（可編輯） | ✅ 支援 | ❌ 不支援 |
 | 模擬模式 | ✅ 支援 | ❌ 不支援 | ❌ 不支援 |
 
+## 進化過程與比較
+
+| 程式 | 形式 | 詞庫 | 連結 |
+|---|---|---|---|
+| EmEditor-OpenCC-Macro | EmEditor 巨集（三種邏輯） | 巨集內嵌 | https://github.com/skyuns/EmEditor-OpenCC-Macro |
+| EmEditor-OpenCC-Plugin | EmEditor 外掛 DLL | DLL 內嵌 | https://github.com/skyuns/EmEditor-OpenCC-Plugin |
+| OpenCC-Plus | 單一 exe，GUI+CLI | 外部官方詞庫 | https://github.com/skyuns/OpenCC-Plus |
+| OpenCC-Pro | 單一 exe，GUI+CLI | 內建官方詞庫，外部優先 | https://github.com/skyuns/OpenCC-Pro |
+
 ## 操作方式（點擊工具列按鈕）
 | 按鍵組合 | 行為 |
 |---|---|
